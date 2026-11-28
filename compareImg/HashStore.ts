@@ -88,7 +88,7 @@ const dropColumn = (database: Database.Database, table: string, name: string): v
     }
 };
 
-const createSchema = (database: Database.Database): void => {
+export const createSchema = (database: Database.Database): void => {
     // Item ids are media.contentMd5 concatenated with media.id (plus a
     // _framePosition suffix for video/GIF frames - see mediaIndexer.js), so
     // each media owns its own item(s) rather than sharing one item id across

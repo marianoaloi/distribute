@@ -5,6 +5,7 @@ import rootReducerDuplicates from "./slices/duplicates/duplicates.reduce";
 import rootReducerDetections from "./slices/detections/detections.reduce";
 import rootReducerPipeline from "./slices/pipeline/pipeline.reduce";
 import rootReducerUndo from "./slices/undo/undo.reduce";
+import rootReducerRemote from "./slices/remote/remote.reduce";
 
 
 
@@ -17,4 +18,5 @@ export const reducer = {
     detections: rootReducerDetections,
     pipeline: rootReducerPipeline,
     undo: rootReducerUndo,
+    remote: rootReducerRemote,
 }

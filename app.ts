@@ -5,7 +5,7 @@
 // starts, not just from wherever this happened to be required.
 import { redirectToActiveFolder } from "./logging/AppLog";
 
-import { app, BrowserWindow, ipcMain, dialog, Menu, protocol, IpcMainEvent, MenuItemConstructorOptions, OpenDialogOptions } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, Menu, protocol, shell, IpcMainEvent, MenuItemConstructorOptions, OpenDialogOptions } from "electron";
 import path from "path";
 import fs from "fs";
 import installExtension, { REACT_DEVELOPER_TOOLS, REDUX_DEVTOOLS } from "electron-devtools-installer";
@@ -20,7 +20,7 @@ protocol.registerSchemesAsPrivileged([
 
 import os from 'os';
 import * as util from "./util";
-import { moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
+import { getActiveRoot, moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
 import * as duplicateFinder from "./compareImg/duplicateFinder";
 import * as compareImgStore from "./compareImg/HashStore";
 import * as dbImport from "./compareImg/dbImport";
@@ -35,6 +35,11 @@ import * as undoStack from "./undo/UndoStack";
 import * as sortMediaByKind from "./organize/sortMediaByKind";
 import { framePathFor, frameSetForMedia } from "./compareImg/videoFrames";
 import type { DetectionBox, DetectMediaRef, DetectObjectsPayload, StreamMediaItem } from "./types/domain";
+import { registerRemoteIpc } from "./remote/ipc";
+import type { RemoteIpcHandle } from "./remote/ipc";
+import { createRunner } from "./remote/runner";
+import { connect as connectRemote } from "./remote/sshSession";
+import { realPlannerDeps, realRunDeps } from "./remote/realDeps";
 
 const transformDataStreaming = util.transformDataStreaming;
 
@@ -73,6 +78,10 @@ interface SaveDetectionSizePayload {
 // dedicated channel (not an alert/dialog) so the renderer decides how to
 // show it - see pipelineRejected in redux/slices/pipeline.
 const rejectIfBusy = (): boolean => {
+    if (remoteBusy()) {
+        mainWindow!.webContents.send("pipelineRejected", { message: "A remote transfer is running - wait for it to finish." });
+        return true;
+    }
     if (!pipelineRun.isRunning()) return false;
     mainWindow!.webContents.send("pipelineRejected", {
         message: `Still running "${pipelineRun.currentKind()}" - wait for it to finish before starting another long operation.`,
@@ -111,6 +120,16 @@ const menuTemplate = (): MenuItemConstructorOptions[] => [
             { role: 'reload' },
             { role: 'forceReload' },
             { role: 'toggleDevTools' },
+        ]
+    },
+    {
+        label: 'Remote',
+        submenu: [
+            {
+                label: 'Get Files by Algorithm',
+                enabled: !pipelineRun.isRunning() && !remoteBusy(),
+                click: () => { mainWindow?.webContents.send("remoteOpenScreen"); },
+            },
         ]
     },
     {
@@ -158,6 +177,10 @@ const menuTemplate = (): MenuItemConstructorOptions[] => [
 
 ];
 
+function remoteBusy(): boolean {
+    return remoteApi.isRunning();
+}
+
 const updateMenu = (): void => {
     try {
         const menu = Menu.buildFromTemplate(menuTemplate());
@@ -180,6 +203,22 @@ pipelineRun.configure({
 });
 
 let mainWindow: BrowserWindow | null;
+
+// The Remote Duplication Resolver (remote/): a run copies, verifies and then
+// removes originals on a server, so it must not overlap a pipeline run, and
+// the app must not quit mid-transfer without cancelling it.
+const remoteApi: RemoteIpcHandle = registerRemoteIpc({
+    ipcMain, dialog, shell,
+    getWindow: () => mainWindow,
+    isBusy: () => pipelineRun.isRunning(),
+    onStateChange: () => updateMenu(),
+    connect: connectRemote,
+    plannerDeps: realPlannerDeps(),
+    runner: createRunner(realRunDeps(connectRemote, (destRoot) => {
+        // The app's global index handle may point at the destination folder: release it so the import owns the file.
+        if (path.resolve(getActiveRoot()) === path.resolve(destRoot)) compareImgStore.closeConnection();
+    })),
+});
 let fileGlobal: string | undefined;
 function createWindow(): void {
     try {
@@ -267,6 +306,7 @@ app.on("window-all-closed", function () {
 });
 
 app.on('before-quit', () => {
+    remoteApi.cancelForQuit();
     if (mainWindow) {
         mainWindow.removeAllListeners('close');
         mainWindow.close();

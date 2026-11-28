@@ -43,6 +43,12 @@ const ipc = {
             'requestUndo',
             'setTextEditingActive',
             'sortMediaByKind',
+            'remoteChooseFolder',
+            'remotePlan',
+            'remoteRun',
+            'remoteCancel',
+            'remoteStatus',
+            'remoteShowInFolder',
         ],
         // From main to render.
         'receive': ['directoryOpen',
@@ -97,6 +103,12 @@ const ipc = {
             'undoFinished',
             'sortByKindFinished',
             'resetFolders',
+            'remoteOpenScreen',
+            'remoteFolderChosen',
+            'remotePlanResult',
+            'remoteProgress',
+            'remoteFinished',
+            'remoteState',
         ]
     }
 };

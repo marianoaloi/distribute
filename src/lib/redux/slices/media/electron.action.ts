@@ -7,6 +7,7 @@ import { DuplicateAlgorithm, setDuplicateAlgorithm, setDuplicateGroups, indexReb
 import { setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, setModelPath, setDetectionClasses, setDetectionSize, DetectionGroup } from '../detections';
 import { setPipelineProgress, pipelineFinished, pipelineRejected, PipelineSnapshot } from '../pipeline';
 import { setUndoAvailable, undoFinished, sortByKindFinished, UndoSkipped, SortByKindResult } from '../undo';
+import { REMOTE_CHANNELS, registerRemoteListeners } from '../remote';
 import { FileDTO } from '../../../../entity/FileDTO';
 
 
@@ -27,7 +28,8 @@ export const ElectronConnection = () => {
     return (dispatch: any, getState: () => any) => {
         if (ipcRender) {
             const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'undoAvailable', 'undoFinished', 'sortByKindFinished'];
-            channels.forEach(ch => ipcRender.removeAllListeners(ch));
+            [...channels, ...REMOTE_CHANNELS].forEach(ch => ipcRender.removeAllListeners(ch));
+            registerRemoteListeners(dispatch);
 
             ipcRender.on('directoryOpen', (e: any, args: any) => {
 
