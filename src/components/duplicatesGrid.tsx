@@ -14,6 +14,7 @@ import { MediaTypeFilter, matchesMediaType } from "./mediaTypeFilter"
 import { ClassFilter, classCounts, useClassResumeMark, groupResolver, hasClass, matchesClassFilter, matchesClassPresence, normalizeClassFilter } from "./classFilter"
 import { Pagination, totalPagesFor } from "./pagination"
 import { ALGORITHM_EMPTY_TEXTS, ALGORITHM_GROUP_LABELS, ALGORITHM_SCAN_TITLES, DuplicateAlgorithmSelect } from "./duplicateAlgorithmSelect"
+import { sortLikeAutoSelect } from "./duplicateOrder"
 
 // Pixel shows the last persisted scan (cheap read); the others are fast
 // on-demand queries in the main process, so they just run.
@@ -87,7 +88,8 @@ export const GridDuplicates = (() => {
         // Same group-level view for Has/Without class: a group has a class when
         // any member does, so "Without class" means no member has one.
         .filter(group => matchesClassPresence(group.some(m => hasClass(detections[m.id])), config.classPresence))
-        .map(group => [...group].sort((a, b) => b.size - a.size))
+        // The copy "Auto-select" keeps first: video with sound, video, gif, image, then size.
+        .map(group => sortLikeAutoSelect(group))
         .map(group => group.map(m => ({ ...m, screenIndex: counterIndex++ })))
 
     const flatList = groups.flat()
@@ -222,7 +224,8 @@ export const GridDuplicates = (() => {
             // Only actual-folder items get checked/spared: imported fake items
             // (database import) are other folders' files — not movable, and
             // they must not count as a group's surviving copy either.
-            // KEEP IN SYNC with reporting/survivor.ts (headless LSR report).
+            // KEEP IN SYNC with reporting/survivor.ts (headless LSR report)
+            // and duplicateOrder.ts (the order each group is shown in).
             const own = group.filter(m => !m.imported)
             if (own.length === 0) continue
             const videos = own.filter(m => m.mime.includes('video'))
