@@ -11,6 +11,8 @@ export interface RemoteFormValues {
     reportPath: string
     maxGroups: string
     destFolder: string
+    // One-shot: not remembered between sessions, cleared when a run starts.
+    reloadServerDb: boolean
 }
 
 export type RemoteFormErrors = Partial<Record<keyof RemoteFormValues, string>>;
@@ -27,6 +29,7 @@ export const DEFAULT_REMOTE_FORM: RemoteFormValues = {
     reportPath: "",
     maxGroups: String(DEFAULT_MAX_GROUPS),
     destFolder: "",
+    reloadServerDb: false,
 };
 
 const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;

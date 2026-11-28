@@ -21,19 +21,21 @@ export const toRemoteRequest = (form: RemoteFormValues): RemoteRequest => {
         destFolder: form.destFolder,
     };
     if (form.port.trim() !== "") request.port = Number(form.port.trim());
+    if (form.reloadServerDb) request.reloadServerDb = true;
     return request;
 };
 
 const STORAGE_KEY = "distribute.remote.form";
 
-// Only non-secret fields are remembered (there are no passwords in this feature).
+// Only non-secret text fields are remembered (there are no passwords in this
+// feature); the reload checkbox always starts unticked.
 export const loadRemoteForm = (): RemoteFormValues => {
     if (typeof localStorage === "undefined") return DEFAULT_REMOTE_FORM;
     try {
         const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-        const merged: Record<string, string> = { ...DEFAULT_REMOTE_FORM };
+        const merged: Record<string, string | boolean> = { ...DEFAULT_REMOTE_FORM };
         (Object.keys(DEFAULT_REMOTE_FORM) as (keyof RemoteFormValues)[]).forEach(key => {
-            if (typeof raw[key] === "string") merged[key] = raw[key];
+            if (typeof raw[key] === "string" && typeof DEFAULT_REMOTE_FORM[key] === "string") merged[key] = raw[key];
         });
         const form = merged as unknown as RemoteFormValues;
         return REMOTE_ALGORITHMS.includes(form.algorithm) ? form : { ...form, algorithm: DEFAULT_REMOTE_FORM.algorithm };

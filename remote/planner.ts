@@ -7,7 +7,8 @@ import type { InternalPlan } from "./plan";
 import { createCaseCollisionGuard, destPathFor, isAppTmpPath, posixInside, windowsPathProblem } from "./pathMap";
 import { parseReport, selectGroups } from "./reportSelect";
 import type { MemberVerdict, ReportMember } from "./reportSelect";
-import type { RemotePlan } from "../types/remote";
+import type { RemotePlan, RemoteServerDbAction } from "../types/remote";
+import { savedServerDbPathOf, serverDbPathOf } from "./serverDb";
 import type { RemoteSession } from "./sshSession";
 
 // The dry run: reads the report and decides what a run would bring. Nothing
@@ -24,6 +25,8 @@ export interface PlanFs {
     isDirectory(p: string): boolean;
     isWritable(p: string): boolean;
     freeBytes(p: string): number | null;
+    // Size of a regular file, null when there is none.
+    fileSize(p: string): number | null;
     // null when the file does not exist; read-only, never creates anything.
     destDbState(dbPath: string): DestDbState | null;
 }
@@ -93,7 +96,12 @@ export const buildPlan = async (
     if (report.root === "/") throw new RemoteFailure("report-invalid", "The report root cannot be the server's root folder");
     const lock = await assertLockFree(session, report.root);
     const sel = await selectGroups(report, req.algorithm, req.maxGroups, memberChecker(report.root, req, session, deps));
-    const db = await session.lstat(`${report.root}/tmp/hashIndex/index.db`);
+    // A saved copy of the server database is reused unless a reload was asked.
+    const savedPath = savedServerDbPathOf(req.destFolder, req.host, report.root);
+    const savedBytes = deps.fsx.fileSize(savedPath);
+    const reuse = savedBytes !== null && req.reloadServerDb !== true;
+    const db = reuse ? null : await session.lstat(serverDbPathOf(report.root));
+    const dbAction: RemoteServerDbAction = reuse ? "reuse" : db === null ? "none" : savedBytes === null ? "download" : "reload";
     const overwrites = sel.files.filter(f => {
         const dest = destPathFor(req.destFolder, f.relPath, deps.platform);
         return dest !== null && deps.fsx.exists(dest);
@@ -101,8 +109,9 @@ export const buildPlan = async (
     const plan = buildRemotePlan({
         planId: deps.newId(), request: req, serverRoot: report.root, groupsAvailable: sel.groupsAvailable, groups: sel.groups,
         files: sel.files, skipped: sel.skipped, alreadyGone: sel.alreadyGone, overwrites, serverDbBytes: db ? db.size : null,
+        serverDbFile: path.basename(savedPath), serverDbAction: dbAction, serverDbSavedBytes: savedBytes,
         freeBytes: deps.fsx.freeBytes(freeAt), lock,
-        warnings: db ? [] : ["The server has no index.db: files will be copied without database rows."],
+        warnings: dbAction === "none" ? ["The server has no index.db: files will be copied without database rows."] : [],
     });
     const internal: InternalPlan = {
         plan, request: req, serverRoot: report.root, files: sel.files, groups: sel.selectedGroups, allSkipped: sel.skipped,

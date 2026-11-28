@@ -20,6 +20,11 @@ afterEach(() => scn?.cleanup())
 
 const photos = (...names: string[]) => names.map(rel => ({ rel }))
 const pairs = (...rels: string[][]) => rels.map((members, i) => ({ id: `G${i + 1}`, members }))
+const SAVED_DB = "server_nas_opt.huge.maloi.db"
+const saveDbCopy = (s: Scenario, text = "SAVED") => {
+    fs.mkdirSync(path.join(s.dest, "tmp", "hashIndex"), { recursive: true })
+    fs.writeFileSync(path.join(s.dest, "tmp", "hashIndex", SAVED_DB), text)
+}
 const failure = async (p: Promise<unknown>) => { try { await p } catch (e) { return e as { code: string; message: string } } throw new Error("expected a failure") }
 
 describe("buildPlan", () => {
@@ -33,6 +38,7 @@ describe("buildPlan", () => {
         })
         expect(plan.totalBytes).toBe(internal.files.reduce((n, f) => n + f.size, 0))
         expect(plan.serverDbBytes).toBe(scn.server.files.get(`${ROOT}/tmp/hashIndex/index.db`)!.data.length)
+        expect(plan).toMatchObject({ serverDbAction: "download", serverDbFile: SAVED_DB, serverDbSavedBytes: null })
         expect(internal.files.map(f => [f.serverPath, f.relPath, f.mtimeSec])).toEqual([[`${ROOT}/a/1.jpg`, "a/1.jpg", MTIME], [`${ROOT}/a/2.jpg`, "a/2.jpg", MTIME]])
         // Read-only: no deletion, no command, no stream, nothing written locally.
         expect(scn.server.unlinked).toEqual([])
@@ -144,6 +150,36 @@ describe("buildPlan", () => {
         const tiny: PlanFs = { ...scn.plannerDeps().fsx, freeBytes: () => 1 }
         const small = await buildPlan(scn.server, scn.request(), { fsx: tiny, platform: "linux", newId: () => "p" })
         expect(small.plan.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/enough free space/)]))
+    })
+})
+
+describe("the saved copy of the server database", () => {
+    const serverDb = `${ROOT}/tmp/hashIndex/index.db`
+    it("is reused without looking at the server's database; nothing downloads", async () => {
+        scn = makeScenario({ media: photos("a.jpg", "b.jpg"), groups: pairs(["a.jpg", "b.jpg"]) })
+        saveDbCopy(scn)
+        const { plan } = await scn.plan()
+        expect(plan).toMatchObject({ serverDbAction: "reuse", serverDbFile: SAVED_DB, serverDbSavedBytes: 5, serverDbBytes: null, warnings: [] })
+        expect(scn.server.lstatsOf(serverDb)).toBe(0)
+    })
+    it("is reused even when the server has no database any more", async () => {
+        scn = makeScenario({ media: photos("a.jpg", "b.jpg"), groups: pairs(["a.jpg", "b.jpg"]), serverDb: false })
+        saveDbCopy(scn)
+        expect((await scn.plan()).plan).toMatchObject({ serverDbAction: "reuse", warnings: [] })
+    })
+    it("a reload plans a new download that replaces it (and the plan writes nothing)", async () => {
+        scn = makeScenario({ media: photos("a.jpg", "b.jpg"), groups: pairs(["a.jpg", "b.jpg"]) })
+        saveDbCopy(scn)
+        const { plan } = await scn.plan({ reloadServerDb: true })
+        expect(plan).toMatchObject({ serverDbAction: "reload", serverDbSavedBytes: 5, serverDbBytes: scn.server.files.get(serverDb)!.data.length })
+        expect(fs.readFileSync(path.join(scn.dest, "tmp", "hashIndex", SAVED_DB), "utf8")).toBe("SAVED")
+    })
+    it("a reload with no database on the server is 'none', with the warning", async () => {
+        scn = makeScenario({ media: photos("a.jpg", "b.jpg"), groups: pairs(["a.jpg", "b.jpg"]), serverDb: false })
+        saveDbCopy(scn)
+        const { plan } = await scn.plan({ reloadServerDb: true })
+        expect(plan).toMatchObject({ serverDbAction: "none", serverDbSavedBytes: 5, serverDbBytes: null })
+        expect(plan.warnings).toEqual([expect.stringMatching(/no index\.db/)])
     })
 })
 

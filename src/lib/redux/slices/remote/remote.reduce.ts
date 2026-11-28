@@ -50,7 +50,10 @@ const remoteSlice = createSlice({
         },
         // Confirm -> form ("Back").
         remoteBackToForm: (state): RemoteState => state.screen === "confirm" ? { ...state, screen: "form", plan: null, error: null } : state,
-        remoteRunStarted: (state): RemoteState => ({ ...state, screen: "running", progress: null, summary: null, error: null }),
+        // The plan already carries the reload choice: the next run reuses the new copy.
+        remoteRunStarted: (state): RemoteState => ({
+            ...state, screen: "running", progress: null, summary: null, error: null, form: { ...state.form, reloadServerDb: false },
+        }),
         remoteProgressReceived: (state, action: PayloadAction<RemoteProgress>): RemoteState => {
             // A throttled event can land after the summary (or after the screen was closed):
             // it must never bring the progress view back, which has no way out.

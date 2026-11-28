@@ -12,6 +12,8 @@ export interface RemoteRequest {
     reportPath: string;
     maxGroups: number;
     destFolder: string;
+    // Delete the saved copy of the server database and download it again.
+    reloadServerDb?: boolean;
 }
 
 export type RemoteErrorCode =
@@ -32,6 +34,8 @@ export type RemoteSkipReason =
 
 export interface RemoteSkip { relPath: string; reason: RemoteSkipReason; detail?: string }
 
+export type RemoteServerDbAction = "reuse" | "download" | "reload" | "none";
+
 export interface RemotePlan {
     planId: string;
     algorithm: RemoteAlgorithm;
@@ -46,7 +50,13 @@ export interface RemotePlan {
     skipped: RemoteSkip[]; // capped 200
     skippedTotal: number;
     sample: string[]; // first 10 relPaths
-    serverDbBytes: number | null;
+    serverDbBytes: number | null; // to download; null when nothing is downloaded
+    // The saved copy of the server database (<dest>/tmp/hashIndex/<serverDbFile>):
+    // reuse it, download it (none saved), reload it (saved one replaced) or none
+    // (no copy to reuse and no index.db on the server).
+    serverDbFile: string;
+    serverDbAction: RemoteServerDbAction;
+    serverDbSavedBytes: number | null; // size of the saved copy, null when there is none
     freeBytes: number | null;
     lock: "free" | "stale";
     warnings: string[];

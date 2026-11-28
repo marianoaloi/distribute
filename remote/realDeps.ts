@@ -1,5 +1,4 @@
 import fs from "fs";
-import os from "os";
 import path from "path";
 import { createHash, randomUUID } from "crypto";
 import Database from "better-sqlite3";
@@ -61,6 +60,7 @@ export const realPlanFs = (): PlanFs => ({
             return s ? s.bavail * s.bsize : null;
         } catch { return null; }
     },
+    fileSize: (p) => { try { const st = fs.statSync(p); return st.isFile() ? st.size : null; } catch { return null; } },
     destDbState: readDestDbState,
 });
 
@@ -74,12 +74,7 @@ export const realRunDeps = (connect: SessionFactory, releaseActiveDb: (destRoot:
     platform: process.platform,
     now: Date.now,
     newRunId: randomUUID,
-    tmpDir: () => fs.mkdtempSync(path.join(os.tmpdir(), "distribute-remote-")),
-    removeDir: (p) => { fs.rmSync(p, { recursive: true, force: true }); },
-    openServerDb: async (dir) => {
-        const p = path.join(dir, "index.db");
-        return fs.existsSync(p) ? wrapDatabase(new Database(p)) : null;
-    },
+    openServerDb: async (p) => (fs.existsSync(p) ? wrapDatabase(new Database(p)) : null),
     importDb: async (args) => {
         releaseActiveDb(args.destRoot);
         const dir = path.join(args.destRoot, "tmp", "hashIndex");

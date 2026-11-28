@@ -1,5 +1,5 @@
 import path from "path";
-import type { RemotePlan, RemoteRequest, RemoteSkip } from "../types/remote";
+import type { RemotePlan, RemoteRequest, RemoteServerDbAction, RemoteSkip } from "../types/remote";
 import type { ParsedReport, SelectedFile, SelectedGroup } from "./reportSelect";
 
 // Pure bookkeeping around a plan: what the main process keeps under planId
@@ -47,6 +47,9 @@ export interface PlanInput {
     alreadyGone: number;
     overwrites: number;
     serverDbBytes: number | null;
+    serverDbFile: string;
+    serverDbAction: RemoteServerDbAction;
+    serverDbSavedBytes: number | null;
     freeBytes: number | null;
     lock: "free" | "stale";
     warnings: string[];
@@ -65,6 +68,7 @@ export const buildRemotePlan = (i: PlanInput): RemotePlan => {
         overwrites: i.overwrites, alreadyGone: i.alreadyGone,
         skipped: capList(i.skipped, PLAN_SKIP_CAP), skippedTotal: i.skipped.length,
         sample: i.files.slice(0, PLAN_SAMPLE_SIZE).map(f => f.relPath),
-        serverDbBytes: i.serverDbBytes, freeBytes: i.freeBytes, lock: i.lock, warnings,
+        serverDbBytes: i.serverDbBytes, serverDbFile: i.serverDbFile, serverDbAction: i.serverDbAction,
+        serverDbSavedBytes: i.serverDbSavedBytes, freeBytes: i.freeBytes, lock: i.lock, warnings,
     };
 };

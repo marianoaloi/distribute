@@ -45,6 +45,7 @@ export const validateRequest = (raw: unknown): ValidationResult => {
     }
     const destFolder = validDest(r.destFolder);
     if (destFolder === null) return fail("Choose a destination folder (not a drive root)");
+    if (r.reloadServerDb !== undefined && typeof r.reloadServerDb !== "boolean") return fail("Invalid database reload option");
     const value: RemoteRequest = {
         algorithm: r.algorithm as RemoteAlgorithm,
         username: r.username,
@@ -54,5 +55,6 @@ export const validateRequest = (raw: unknown): ValidationResult => {
         destFolder,
     };
     if (r.port !== undefined) value.port = r.port as number;
+    if (r.reloadServerDb === true) value.reloadServerDb = true;
     return { ok: true, value };
 };

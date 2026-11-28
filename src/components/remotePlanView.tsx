@@ -1,8 +1,20 @@
 import { useState } from "react";
 import { Alert, Button, Checkbox, FormControlLabel } from "@mui/material";
 import { formatBytes, remoteBackToForm, RemoteRun, selectRemoteForm, selectRemotePlan, SKIP_REASON_LABELS, useDispatch, useSelector } from "../lib/redux";
+import type { RemotePlan } from "../lib/redux";
 import { DeleteWarning, RemoteActions, RemoteStats, RemoteTitle, ScrollList, SmallText } from "./remoteGetFiles.styled";
 import { ALGORITHM_LABELS } from "./duplicateAlgorithmSelect";
+
+const serverDbText = (plan: RemotePlan): string => {
+    const saved = formatBytes(plan.serverDbSavedBytes ?? 0);
+    const download = formatBytes(plan.serverDbBytes ?? 0);
+    switch (plan.serverDbAction) {
+        case "reuse": return `Saved copy reused (${saved}): ${plan.serverDbFile}`;
+        case "download": return `Downloaded (${download}) and saved as ${plan.serverDbFile}`;
+        case "reload": return `Saved copy (${saved}) replaced by a new download (${download}): ${plan.serverDbFile}`;
+        default: return plan.serverDbSavedBytes !== null ? `None on the server; the saved copy ${plan.serverDbFile} is deleted` : "None on the server";
+    }
+};
 
 // Step 2: what the run would do, and the plain statement that originals are
 // deleted from the server. Nothing has been changed yet at this point.
@@ -30,7 +42,7 @@ export const RemotePlanView = () => {
                 <dt>Already gone from the server</dt><dd>{plan.alreadyGone}</dd>
                 <dt>Destination</dt><dd>{plan.destFolder}</dd>
                 {plan.freeBytes !== null && <><dt>Free space here</dt><dd>{formatBytes(plan.freeBytes)}</dd></>}
-                {plan.serverDbBytes !== null && <><dt>Server database to download</dt><dd>{formatBytes(plan.serverDbBytes)}</dd></>}
+                <dt>Server database</dt><dd>{serverDbText(plan)}</dd>
             </RemoteStats>
             {noSpace && <Alert severity="warning">The destination may not have enough free space for this transfer.</Alert>}
             {plan.lock === "stale" && <Alert severity="info">A stale lock file of the LSR CLI was found on the server (its process is not running).</Alert>}

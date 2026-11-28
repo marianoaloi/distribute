@@ -13,14 +13,14 @@ import type { InternalPlan } from "./plan";
 import { destPathFor } from "./pathMap";
 import { runPool } from "./pool";
 import type { SelectedFile, SelectedGroup } from "./reportSelect";
-import { fetchServerDb } from "./serverDb";
+import { provideServerDb, savedServerDbPathOf } from "./serverDb";
 import type { ClosableSqlDb, SqlDb } from "./sqlDb";
 import type { RemoteSession } from "./sshSession";
 import { downloadVerified, STALL_MS } from "./transfer";
 import type { TransferFs, VerifiedFile } from "./transfer";
 
 // Orchestrates one run, ordered for safety:
-//   0 database  - download the server index.db (private copy)
+//   0 database  - the saved copy of the server index.db, or a new download of it
 //   1 download  - copy + verify every file (.part, size, MD5 vs server md5sum)
 //   2 import    - DB rows in one transaction, then the cache files
 //   3 cleanup   - SFTP unlink of the VERIFIED originals only, then their cache files
@@ -43,14 +43,13 @@ export interface RunImportArgs {
 export interface RunDeps {
     connect(req: InternalPlan["request"]): Promise<RemoteSession>;
     fsx: TransferFs;
-    tmpDir(): string; // creates and returns a fresh temp directory
-    removeDir?(p: string): void;
     platform: string;
     now(): number;
     newRunId?(): string;
     stallMs?: number;
-    // Opens <dir>/index.db read/write (private copy); null when it is not there.
-    openServerDb(dir: string): Promise<ClosableSqlDb | null>;
+    // Opens the local copy of the server database read/write (so SQLite can
+    // apply its -wal); null when the file is not there.
+    openServerDb(file: string): Promise<ClosableSqlDb | null>;
     // Writes the destination's index in one transaction (or throws).
     importDb(args: RunImportArgs): Promise<ImportResult>;
 }
@@ -118,9 +117,9 @@ class Run {
         this.emit(this.snapshot());
     }
 
+    // Database bytes count only for the database phase: bytesTotal is the files' size.
     addBytes(n: number): void {
-        this.bytesDone += n;
-        if (this.phase === "database") this.phaseDone += n;
+        if (this.phase === "database") this.phaseDone += n; else this.bytesDone += n;
         this.tick();
     }
 
@@ -175,9 +174,9 @@ const downloadAll = async (run: Run, session: RemoteSession): Promise<void> => {
     await runPool(files, DOWNLOAD_PARALLEL, worker, () => run.cancel.soft);
 };
 
-const importRows = async (run: Run, tmpDir: string, haveDb: boolean): Promise<void> => {
+const importRows = async (run: Run, dbPath: string | null): Promise<void> => {
     run.setPhase("import", run.verified.length);
-    const server = haveDb ? await run.deps.openServerDb(tmpDir) : null;
+    const server = dbPath !== null ? await run.deps.openServerDb(dbPath) : null;
     try {
         run.imported = await run.deps.importDb({
             server, files: run.verified, groups: run.plan.groups, algorithm: run.plan.request.algorithm,
@@ -248,22 +247,27 @@ const cleanupCache = async (run: Run, session: RemoteSession, cache: CacheCopyRe
     run.warnings.push(...r.warnings);
 };
 
-const execute = async (run: Run, tmpDir: string, sessions: RemoteSession[]): Promise<RemoteOutcome> => {
+const execute = async (run: Run, sessions: RemoteSession[]): Promise<RemoteOutcome> => {
     const { deps, plan } = run;
     const session = await deps.connect(plan.request);
     sessions.push(session);
     if ((await checkLock(session, plan.serverRoot)).state === "busy") {
         throw new RemoteFailure("lock-busy", "The LSR CLI is running on the server. Wait for it to finish and retry.");
     }
-    run.setPhase("database", 0);
-    const dbPath = await fetchServerDb(session, deps.fsx, plan.serverRoot, tmpDir, run.cancel, run.stallMs, (n) => run.addBytes(n));
-    if (dbPath === null) run.warnings.push("The server has no index.db: files were copied without database rows.");
+    run.setPhase("database", plan.plan.serverDbBytes ?? 0);
+    const savedPath = savedServerDbPathOf(plan.request.destFolder, plan.request.host, plan.serverRoot);
+    const db = await provideServerDb(session, deps.fsx, { root: plan.serverRoot, savedPath, reload: plan.request.reloadServerDb === true },
+        run.cancel, run.stallMs, (n) => run.addBytes(n));
+    if (db.path === null) run.warnings.push("The server has no index.db: files were copied without database rows.");
+    else run.notes.push(db.reused
+        ? `Server database: the saved copy ${path.basename(db.path)} was reused (delete it, or tick "download it again", when the server changed).`
+        : `Server database: downloaded and saved as ${path.basename(db.path)} in tmp/hashIndex; later runs reuse it.`);
     if (run.cancel.soft) return "cancelled";
 
     await downloadAll(run, session);
     if (run.cancel.soft) return "cancelled";
 
-    try { await importRows(run, tmpDir, dbPath !== null); } catch (e) {
+    try { await importRows(run, db.path); } catch (e) {
         const known = e instanceof RemoteFailure ? e : null;
         run.fatal = known ? known.toError() : { code: "db-import", message: `Importing the database rows failed: ${(e as Error).message}` };
         run.notes.push("Nothing was deleted on the server.");
@@ -293,11 +297,9 @@ export const createRunner = (deps: RunDeps): Runner => {
             const run = new Run(plan, deps, emit);
             current = run;
             const sessions: RemoteSession[] = [];
-            let tmpDir: string | null = null;
             let outcome: RemoteOutcome = "failed";
             try {
-                tmpDir = deps.tmpDir();
-                outcome = await execute(run, tmpDir, sessions);
+                outcome = await execute(run, sessions);
             } catch (e) {
                 if (run.cancel.soft) outcome = "cancelled";
                 else {
@@ -308,7 +310,6 @@ export const createRunner = (deps: RunDeps): Runner => {
                 if (outcome === "cancelled") run.notes.push("Cancelled: originals that were not yet removed stay on the server.");
                 run.setPhase("finishing");
                 for (const s of sessions) s.close();
-                if (tmpDir && deps.removeDir) { try { deps.removeDir(path.resolve(tmpDir)); } catch { /* the OS cleans tmp */ } }
                 current = null;
             }
             const summary = run.summary(outcome);

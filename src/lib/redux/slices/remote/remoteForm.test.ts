@@ -17,6 +17,7 @@ const validForm = (o: Partial<RemoteFormValues> = {}): RemoteFormValues => ({
     reportPath: "/opt/huge/maloi/tmp/reports/lsr-20261123-083833.json",
     maxGroups: "10",
     destFolder: "C:\\Users\\me\\remote",
+    reloadServerDb: false,
     ...o,
 })
 
@@ -95,6 +96,10 @@ describe("toRemoteRequest", () => {
         const r = toRemoteRequest(validForm({ port: "  " }))
         expect(r).not.toHaveProperty("port")
     })
+    it("asks for a database reload only when the box is ticked", () => {
+        expect(toRemoteRequest(validForm({ reloadServerDb: true })).reloadServerDb).toBe(true)
+        expect(toRemoteRequest(validForm())).not.toHaveProperty("reloadServerDb")
+    })
     it("carries no field beyond the request contract", () => {
         expect(Object.keys(toRemoteRequest(validForm({ port: "22" }))).sort())
             .toEqual(["algorithm", "destFolder", "host", "maxGroups", "port", "reportPath", "username"])
@@ -119,6 +124,10 @@ describe("loadRemoteForm / saveRemoteForm", () => {
         const form = loadRemoteForm()
         expect(form).toEqual({ ...DEFAULT_REMOTE_FORM, username: "maloi" })
         expect(form).not.toHaveProperty("password")
+    })
+    it("never restores a ticked reload box", () => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...validForm(), reloadServerDb: true }))
+        expect(loadRemoteForm().reloadServerDb).toBe(false)
     })
     it("ignores a corrupt entry", () => {
         localStorage.setItem(STORAGE_KEY, "{not json")

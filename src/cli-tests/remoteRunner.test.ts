@@ -12,7 +12,7 @@ import fs from "fs"
 import path from "path"
 import { createRunner } from "../../remote/runner"
 import type { RunEvent } from "../../remote/runner"
-import type { RemoteProgress, RemoteSummary } from "../../types/remote"
+import type { RemoteProgress, RemoteRequest, RemoteSummary } from "../../types/remote"
 import { md5, POSITIONS } from "./remoteDbFixtures"
 import { contentOf, filesUnder, makeScenario, MTIME, oldIdOf, ROOT, Scenario } from "./remoteScenario"
 
@@ -24,8 +24,8 @@ const standard = () => makeScenario({
     media: [{ rel: "a b/1.jpg" }, { rel: "a b/2.jpg" }, { rel: VIDEO, video: true }, { rel: "x/3.jpg" }, { rel: "x/4.jpg" }],
     groups: [{ id: "G1", members: ["a b/1.jpg", "a b/2.jpg"] }, { id: "G2", members: [VIDEO, "x/3.jpg"] }, { id: "G3", members: ["x/4.jpg", "x/missing.jpg"] }],
 })
-const runPlan = async (s: Scenario, o: { maxGroups?: number; deps?: Parameters<Scenario["runDeps"]>[0]; onEvent?: (e: RunEvent, runner: ReturnType<typeof createRunner>) => void } = {}) => {
-    const { internal } = await s.plan({ maxGroups: o.maxGroups ?? 100 })
+const runPlan = async (s: Scenario, o: { maxGroups?: number; request?: Partial<RemoteRequest>; deps?: Parameters<Scenario["runDeps"]>[0]; onEvent?: (e: RunEvent, runner: ReturnType<typeof createRunner>) => void } = {}) => {
+    const { internal } = await s.plan({ maxGroups: o.maxGroups ?? 100, ...o.request })
     const runner = createRunner(s.runDeps(o.deps))
     const events: RunEvent[] = []
     const summary = await runner.run(internal, (e) => { events.push(e); o.onEvent?.(e, runner) })
@@ -33,6 +33,9 @@ const runPlan = async (s: Scenario, o: { maxGroups?: number; deps?: Parameters<S
 }
 const progressOf = (events: RunEvent[]) => events.filter((e): e is RemoteProgress => !("outcome" in e))
 const newId = (rel: string) => md5(rel)
+const SERVER_DB = `${ROOT}/tmp/hashIndex/index.db`
+const savedDb = (s: Scenario) => path.join(s.dest, "tmp", "hashIndex", "server_nas_opt.huge.maloi.db")
+const dbDownloads = (s: Scenario) => s.server.streamsOpened.filter(p => p === SERVER_DB).length
 
 describe("a full run", () => {
     it("moves the files: verified local copies, imported rows and cache, then only those originals are deleted", async () => {
@@ -80,7 +83,9 @@ describe("a full run", () => {
         expect(events[events.length - 1]).toEqual(summary)
         // Everything closed and cleaned.
         expect(scn.server.closed).toBe(1)
-        expect(fs.readdirSync(scn.tmpRoot).filter(n => n.startsWith("run-"))).toEqual([])
+        // The server database stays saved next to the destination index, for later runs.
+        expect(fs.statSync(savedDb(scn)).size).toBeGreaterThan(0)
+        expect(summary.notes).toEqual(expect.arrayContaining([expect.stringMatching(/downloaded and saved as server_nas_opt\.huge\.maloi\.db/)]))
         expect(filesUnder(scn.dest).filter(f => f.endsWith(".part"))).toEqual([])
         expect(runner.isRunning()).toBe(false)
     })
@@ -106,6 +111,34 @@ describe("a full run", () => {
         const db = scn.destDb()
         expect((db.prepare("SELECT COUNT(*) AS n FROM media").get() as { n: number }).n).toBe(4)
         db.close()
+        // The second run reused the saved server database.
+        expect(dbDownloads(scn)).toBe(1)
+        expect(second.summary.notes).toEqual(expect.arrayContaining([expect.stringMatching(/saved copy server_nas_opt\.huge\.maloi\.db was reused/)]))
+    })
+    it("the saved server database is trusted as it is, even after the server's one is gone", async () => {
+        scn = standard()
+        await runPlan(scn, { maxGroups: 1 })
+        scn.server.files.delete(SERVER_DB)
+        const second = await runPlan(scn, { maxGroups: 1 })
+        expect(second.summary).toMatchObject({ outcome: "completed", mediaRowsImported: 2 })
+        expect(second.summary.warnings).toEqual([])
+    })
+    it("a reload downloads the server database again and replaces the saved copy", async () => {
+        scn = standard()
+        await runPlan(scn, { maxGroups: 1 })
+        fs.writeFileSync(savedDb(scn), "not a database")
+        const second = await runPlan(scn, { maxGroups: 1, request: { reloadServerDb: true } })
+        expect(second.summary).toMatchObject({ outcome: "completed", mediaRowsImported: 2 })
+        expect(dbDownloads(scn)).toBe(2)
+        expect(fs.readFileSync(savedDb(scn), "utf8")).not.toBe("not a database")
+    })
+    it("database bytes are not counted as file bytes", async () => {
+        scn = standard()
+        const { events, internal } = await runPlan(scn)
+        const total = internal.files.reduce((n, f) => n + f.size, 0)
+        const db = progressOf(events).filter(p => p.phase === "database")
+        expect(db[db.length - 1].bytesDone).toBe(0)
+        expect(progressOf(events).every(p => p.bytesDone <= total)).toBe(true)
     })
 })
 
@@ -209,6 +242,7 @@ describe("no server delete unless the copy is verified", () => {
         expect(summary).toMatchObject({ outcome: "failed", error: { code: "db-download" }, filesVerified: 0 })
         expect(scn.server.unlinked).toEqual([])
         expect(scn.server.streamsOpened.filter(p => !p.includes("index.db"))).toEqual([])
+        expect(fs.existsSync(path.join(scn.dest, "tmp", "hashIndex")) ? fs.readdirSync(path.join(scn.dest, "tmp", "hashIndex")) : []).toEqual([])
     })
     it("without a server database the files still move (warning), with no rows", async () => {
         scn = makeScenario({ media: [{ rel: "a.jpg" }, { rel: "b.jpg" }], groups: [{ id: "G1", members: ["a.jpg", "b.jpg"] }], serverDb: false })

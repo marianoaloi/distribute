@@ -33,13 +33,14 @@ jest.mock("../lib/redux", () => ({
 
 const form = {
     algorithm: "pixel", username: "maloi", host: "nas.local", port: "", reportPath: "/srv/media/tmp/reports/r.json",
-    maxGroups: "10", destFolder: "C:\\dest",
+    maxGroups: "10", destFolder: "C:\\dest", reloadServerDb: false,
 }
 const plan: RemotePlan = {
     planId: "plan-7", algorithm: "pixel", serverRoot: "/srv/media", destFolder: "C:\\dest", groupsAvailable: 9, groups: 2,
     files: 3, totalBytes: 3000, overwrites: 1, alreadyGone: 0,
     skipped: [{ relPath: "<folder>/AUX.jpg", reason: "invalid-windows-name" }], skippedTotal: 1, sample: ["<folder>/a.jpg"],
-    serverDbBytes: null, freeBytes: null, lock: "free", warnings: [],
+    serverDbBytes: 2048, serverDbFile: "server_nas.local_srv.media.db", serverDbAction: "download", serverDbSavedBytes: null,
+    freeBytes: null, lock: "free", warnings: [],
 }
 const progress: RemoteProgress = {
     runId: "r", phase: "download", filesTotal: 3, filesDone: 1, filesVerified: 1, bytesTotal: 3000, bytesDone: 1000,
@@ -91,6 +92,16 @@ describe("RemotePlanView (confirm step)", () => {
         render(<RemotePlanView />)
         expect(screen.getByText(/may not have enough free space/i)).toBeInTheDocument()
     })
+    it.each([
+        ["download", {}, /Downloaded \(2.0 KB\) and saved as server_nas\.local_srv\.media\.db/],
+        ["reuse", { serverDbAction: "reuse", serverDbBytes: null, serverDbSavedBytes: 4096 }, /Saved copy reused \(4.0 KB\): server_nas\.local_srv\.media\.db/],
+        ["reload", { serverDbAction: "reload", serverDbSavedBytes: 4096 }, /Saved copy \(4.0 KB\) replaced by a new download \(2.0 KB\)/],
+        ["none", { serverDbAction: "none", serverDbBytes: null }, /^None on the server$/],
+    ] as const)("says what happens to the server database (%s)", (_why, patch, text) => {
+        mockRemote.plan = { ...plan, ...patch }
+        render(<RemotePlanView />)
+        expect(screen.getByText(text)).toBeInTheDocument()
+    })
     it("Back returns to the form without running anything", () => {
         render(<RemotePlanView />)
         fireEvent.click(screen.getByRole("button", { name: /^back$/i }))
@@ -141,6 +152,13 @@ describe("RemoteFormView", () => {
         mockRemote.form = { ...form, ...patch }
         render(<RemoteFormView />)
         expect(send()).toBeDisabled()
+    })
+    it("the reload box of the server database starts unticked and updates the form", () => {
+        render(<RemoteFormView />)
+        const box = screen.getByRole("checkbox", { name: /delete the saved server database and download it again/i })
+        expect(box).not.toBeChecked()
+        fireEvent.click(box)
+        expect(mockDispatch.mock.calls).toEqual([[expect.objectContaining({ type: "remote/setRemoteForm", payload: { reloadServerDb: true } })]])
     })
     it("shows the error of a failed plan", () => {
         mockRemote.error = { code: "lock-busy", message: "the LSR CLI is running on the server (pid 42)" }

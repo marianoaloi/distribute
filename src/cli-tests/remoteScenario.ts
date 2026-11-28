@@ -89,7 +89,7 @@ export const makeScenario = (spec: { media: MediaSpec[]; groups: GroupSpec[]; se
         plannerDeps: (platform = spec.platform ?? "linux") => ({ fsx: realPlanFs(), platform, newId: () => `plan-${++planSeq}` }),
         runDeps: (o = {}) => ({
             ...realRunDeps(async () => server, () => undefined),
-            platform: spec.platform ?? "linux", stallMs: 2000, tmpDir: () => fs.mkdtempSync(path.join(tmpRoot, "run-")), ...o,
+            platform: spec.platform ?? "linux", stallMs: 2000, ...o,
         }),
         plan: (o = {}, platform) => buildPlan(server, s.request(o), s.plannerDeps(platform)),
         destDb: () => new Database(path.join(dest, "tmp", "hashIndex", "index.db"), { readonly: true, fileMustExist: true }),

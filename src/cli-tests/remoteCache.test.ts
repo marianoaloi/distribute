@@ -4,7 +4,8 @@
 // remote/cacheCopy.ts, remote/serverDb.ts and remote/pool.ts - thumbnails and
 // frames are fetched under their server (old) names and stored under the
 // destination (new) names, never by listing the huge frames folder; the
-// server index.db is copied with its -wal/-shm; work runs a few at a time.
+// server index.db is saved (with its -wal) next to the destination index and
+// reused until a reload; work runs a few at a time.
 jest.mock("better-sqlite3", () => jest.requireActual("./sqliteShim").default)
 
 import fs from "fs"
@@ -12,7 +13,7 @@ import os from "os"
 import path from "path"
 import { CancelToken } from "../../remote/cancel"
 import { copyCache } from "../../remote/cacheCopy"
-import { fetchServerDb } from "../../remote/serverDb"
+import { provideServerDb, savedServerDbPathOf, serverDbFileName } from "../../remote/serverDb"
 import { runPool } from "../../remote/pool"
 import { realTransferFs } from "../../remote/realDeps"
 import { FakeServer } from "./remoteFakeServer"
@@ -81,30 +82,82 @@ describe("copyCache", () => {
     })
 })
 
-describe("fetchServerDb", () => {
-    const tmp = () => fs.mkdtempSync(path.join(dest, "db-"))
-    it("copies index.db and its -wal/-shm into the private temp dir, writing nothing on the server", async () => {
-        const s = new FakeServer()
-            .addFile(`${ROOT}/tmp/hashIndex/index.db`, "MAIN").addFile(`${ROOT}/tmp/hashIndex/index.db-wal`, "WAL").addFile(`${ROOT}/tmp/hashIndex/index.db-shm`, "SHM")
-        const dir = tmp()
+describe("serverDbFileName", () => {
+    it("is server_<host>_<root with / as .>.db", () => {
+        expect(serverDbFileName("192.168.1.21", "/opt/huge/maloi")).toBe("server_192.168.1.21_opt.huge.maloi.db")
+        expect(serverDbFileName(" NAS.Local ", "/srv/media/")).toBe("server_nas.local_srv.media.db")
+    })
+    it("keeps only characters that are safe in a Windows file name", () => {
+        expect(serverDbFileName("fe80::1", "/srv/my media/a:b")).toBe("server_fe80__1_srv.my_media.a_b.db")
+    })
+    it("a very long root still gives a short, distinct name", () => {
+        const long = (c: string) => `/${c.repeat(150)}/${c.repeat(150)}`
+        const a = serverDbFileName("nas", long("a"))
+        const b = serverDbFileName("nas", `${long("a")}x`)
+        expect(a.length).toBeLessThanOrEqual(180)
+        expect(a).toMatch(/^server_nas_a+~[0-9a-f]{12}\.db$/)
+        expect(a).not.toBe(b)
+    })
+    it("the saved copy sits next to the destination's own index", () => {
+        expect(savedServerDbPathOf(dest, "nas", ROOT)).toBe(path.join(dest, "tmp", "hashIndex", "server_nas_srv.media.db"))
+    })
+})
+
+describe("provideServerDb", () => {
+    const MAIN = `${ROOT}/tmp/hashIndex/index.db`
+    const saved = () => savedServerDbPathOf(dest, "nas", ROOT)
+    const hashIndex = () => fs.readdirSync(path.dirname(saved())).sort()
+    const provide = (s: FakeServer, reload = false, signal = new CancelToken(), onBytes: (n: number) => void = () => undefined) =>
+        provideServerDb(s, fsx, { root: ROOT, savedPath: saved(), reload }, signal, 2000, onBytes)
+    const writeSaved = (suffix: string, text: string) => {
+        fs.mkdirSync(path.dirname(saved()), { recursive: true })
+        fs.writeFileSync(saved() + suffix, text)
+    }
+
+    it("downloads index.db and its -wal (not the -shm) as the saved copy, writing nothing on the server", async () => {
+        const s = new FakeServer().addFile(MAIN, "MAIN").addFile(`${MAIN}-wal`, "WAL").addFile(`${MAIN}-shm`, "SHM")
         let bytes = 0
-        expect(await fetchServerDb(s, fsx, ROOT, dir, new CancelToken(), 2000, (n) => { bytes += n })).toBe(path.join(dir, "index.db"))
-        expect(fs.readdirSync(dir).sort()).toEqual(["index.db", "index.db-shm", "index.db-wal"])
-        expect(fs.readFileSync(path.join(dir, "index.db-wal"), "utf8")).toBe("WAL")
-        expect(bytes).toBe(10)
+        expect(await provide(s, false, new CancelToken(), (n) => { bytes += n })).toEqual({ path: saved(), reused: false })
+        expect(hashIndex()).toEqual(["server_nas_srv.media.db", "server_nas_srv.media.db-wal"])
+        expect(fs.readFileSync(saved(), "utf8")).toBe("MAIN")
+        expect(fs.readFileSync(`${saved()}-wal`, "utf8")).toBe("WAL")
+        expect(bytes).toBe(7)
         expect(s.unlinked).toEqual([])
         expect(s.commands).toEqual([])
     })
-    it("is null without a server index.db; side files are optional", async () => {
-        expect(await fetchServerDb(new FakeServer(), fsx, ROOT, tmp(), new CancelToken(), 2000, () => undefined)).toBeNull()
-        const dir = tmp()
-        await fetchServerDb(new FakeServer().addFile(`${ROOT}/tmp/hashIndex/index.db`, "MAIN"), fsx, ROOT, dir, new CancelToken(), 2000, () => undefined)
-        expect(fs.readdirSync(dir)).toEqual(["index.db"])
+    it("reuses the saved copy as it is, without asking the server anything", async () => {
+        writeSaved("", "SAVED")
+        const s = new FakeServer().addFile(MAIN, "NEWER")
+        expect(await provide(s)).toEqual({ path: saved(), reused: true })
+        expect(fs.readFileSync(saved(), "utf8")).toBe("SAVED")
+        expect(s.lstatsOf(MAIN)).toBe(0)
+        expect(s.streamsOpened).toEqual([])
     })
-    it("a failed download is db-download", async () => {
-        const s = new FakeServer().addFile(`${ROOT}/tmp/hashIndex/index.db`, "MAIN-MAIN-MAIN")
-        s.streamFault.set(`${ROOT}/tmp/hashIndex/index.db`, "short")
-        await expect(fetchServerDb(s, fsx, ROOT, tmp(), new CancelToken(), 2000, () => undefined)).rejects.toMatchObject({ code: "db-download" })
+    it("a reload replaces the saved copy and drops its old side files", async () => {
+        writeSaved("", "OLD"); writeSaved("-wal", "OLD-WAL"); writeSaved("-shm", "OLD-SHM")
+        const s = new FakeServer().addFile(MAIN, "NEWER")
+        expect(await provide(s, true)).toEqual({ path: saved(), reused: false })
+        expect(hashIndex()).toEqual(["server_nas_srv.media.db"])
+        expect(fs.readFileSync(saved(), "utf8")).toBe("NEWER")
+    })
+    it("is null without a server index.db; a reload then deletes the saved copy", async () => {
+        expect(await provide(new FakeServer())).toEqual({ path: null, reused: false })
+        writeSaved("", "OLD")
+        expect(await provide(new FakeServer(), true)).toEqual({ path: null, reused: false })
+        expect(hashIndex()).toEqual([])
+    })
+    it("a failed download is db-download, keeps the old saved copy and leaves no partial file", async () => {
+        writeSaved("", "OLD")
+        const s = new FakeServer().addFile(MAIN, "MAIN-MAIN-MAIN")
+        s.streamFault.set(MAIN, "short")
+        await expect(provide(s, true)).rejects.toMatchObject({ code: "db-download" })
+        expect(hashIndex()).toEqual(["server_nas_srv.media.db"])
+        expect(fs.readFileSync(saved(), "utf8")).toBe("OLD")
+    })
+    it("leftovers of an interrupted download are cleared before a new one", async () => {
+        writeSaved(".new", "STALE"); writeSaved(".new-wal", "STALE"); writeSaved(".new.part", "STALE")
+        expect(await provide(new FakeServer().addFile(MAIN, "MAIN"))).toEqual({ path: saved(), reused: false })
+        expect(hashIndex()).toEqual(["server_nas_srv.media.db"])
     })
 })
 

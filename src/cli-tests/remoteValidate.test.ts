@@ -56,6 +56,12 @@ describe("validateRequest", () => {
     it.each([1, 100000])("accepts maxGroups %p", (maxGroups) => {
         expect(validateRequest(good({ maxGroups })).ok).toBe(true)
     })
+    it("keeps reloadServerDb only when it is true", () => {
+        expect(validateRequest(good({ reloadServerDb: true }))).toEqual({ ok: true, value: good({ reloadServerDb: true }) })
+        const r = validateRequest(good({ reloadServerDb: false }))
+        expect(r.ok && r.value).not.toHaveProperty("reloadServerDb")
+    })
+    it.each(["true", 1, null, {}])("refuses reloadServerDb %p", (reloadServerDb) => refused({ reloadServerDb }))
     it.each([
         ["empty", ""], ["blank", "   "], ["relative", "dest"], ["a NUL", `${DEST}\0x`], ["not a string", 1],
         ["the filesystem root", path.parse(DEST).root],
@@ -65,14 +71,14 @@ describe("validateRequest", () => {
 describe("renderer form validation agrees with main", () => {
     const form = (o: Partial<RemoteFormValues> = {}): RemoteFormValues => ({
         algorithm: "pixel", username: "maloi", host: "nas", port: "", reportPath: "/srv/tmp/reports/r.json", maxGroups: "10",
-        destFolder: DEST, ...o,
+        destFolder: DEST, reloadServerDb: false, ...o,
     })
     const cases: Array<Partial<RemoteFormValues>> = [
         {}, { port: "2222" }, { port: "0" }, { port: "65536" }, { port: "x" },
         { username: "" }, { username: "a;b" }, { username: "  maloi " }, { host: "nas;x" }, { host: " nas " }, { host: "" },
         { reportPath: "r.json" }, { reportPath: "/a/../r.json" }, { reportPath: "/a/r\n.json" }, { reportPath: " /srv/r.json " },
         { maxGroups: "0" }, { maxGroups: "1.5" }, { maxGroups: "100001" }, { maxGroups: "100000" }, { maxGroups: " 3 " },
-        { algorithm: "frames" }, { algorithm: "blurFrames" },
+        { algorithm: "frames" }, { algorithm: "blurFrames" }, { reloadServerDb: true },
     ]
     it.each(cases)("form %p: main accepts the built request exactly when the form is valid", (patch) => {
         const f = form(patch)

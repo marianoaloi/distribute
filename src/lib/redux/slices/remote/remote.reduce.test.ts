@@ -11,7 +11,8 @@ import reducer, {
 const plan: RemotePlan = {
     planId: "plan-1", algorithm: "pixel", serverRoot: "/srv/media", destFolder: "C:\\dest", groupsAvailable: 5, groups: 2,
     files: 3, totalBytes: 300, overwrites: 0, alreadyGone: 0, skipped: [], skippedTotal: 0, sample: ["a.jpg"],
-    serverDbBytes: 1000, freeBytes: null, lock: "free", warnings: [],
+    serverDbBytes: 1000, serverDbFile: "server_nas_srv.media.db", serverDbAction: "download", serverDbSavedBytes: null,
+    freeBytes: null, lock: "free", warnings: [],
 }
 const progress: RemoteProgress = {
     runId: "run-1", phase: "download", filesTotal: 3, filesDone: 1, filesVerified: 1, bytesTotal: 300, bytesDone: 100,
@@ -45,6 +46,10 @@ describe("remote reducer", () => {
         expect(s).toMatchObject({ screen: "summary", summary, plan: null })
         s = reducer(s, closeRemoteScreen())
         expect(s).toMatchObject({ screen: "closed", plan: null, progress: null, summary: null, error: null })
+    })
+    it("starting a run unticks the database reload box (the plan already carries it)", () => {
+        const s = reducer({ ...at("confirm"), form: { ...at("confirm").form, reloadServerDb: true } }, remoteRunStarted())
+        expect(s.form.reloadServerDb).toBe(false)
     })
     it("a failed plan returns to the form with the error", () => {
         const error = { code: "host-unknown" as const, message: "not in known_hosts" }
@@ -141,7 +146,7 @@ describe("remote thunks", () => {
 
     const formValues = {
         algorithm: "objects" as const, username: "maloi", host: "nas", port: "", reportPath: "/srv/media/tmp/reports/r.json",
-        maxGroups: "4", destFolder: "C:\\dest",
+        maxGroups: "4", destFolder: "C:\\dest", reloadServerDb: false,
     }
 
     it("Send asks main for a plan only (remotePlan), and remembers the form", () => {

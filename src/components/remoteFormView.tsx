@@ -1,4 +1,4 @@
-import { Alert, Button, MenuItem, TextField } from "@mui/material";
+import { Alert, Button, Checkbox, FormControlLabel, FormHelperText, MenuItem, TextField } from "@mui/material";
 import { ALGORITHM_LABELS } from "./duplicateAlgorithmSelect";
 import { closeRemoteScreen, DEFAULT_MAX_GROUPS, isRemoteFormValid, RemoteChooseFolder, RemoteSendPlan, REMOTE_ALGORITHMS, selectRemoteError, selectRemoteForm, setRemoteForm, useDispatch, useSelector, validateRemoteForm, RemoteFormValues } from "../lib/redux";
 import { RemoteActions, RemoteRow, RemoteTitle } from "./remoteGetFiles.styled";
@@ -11,7 +11,7 @@ export const RemoteFormView = () => {
     const error = useSelector(selectRemoteError);
     const errors = validateRemoteForm(form);
     // Errors only show once a field has content, so an untouched form stays calm.
-    const shown = (field: keyof RemoteFormValues) => form[field] !== "" && !!errors[field];
+    const shown = (field: Exclude<keyof RemoteFormValues, "reloadServerDb">) => form[field] !== "" && !!errors[field];
     const set = (patch: Partial<RemoteFormValues>) => dispatch(setRemoteForm(patch));
 
     return (
@@ -48,6 +48,15 @@ export const RemoteFormView = () => {
                     helperText="Files keep their path relative to the server root; existing files are overwritten" />
                 <Button variant="outlined" sx={{ height: 40 }} onClick={() => dispatch(RemoteChooseFolder())}>Choose...</Button>
             </RemoteRow>
+            <div>
+                <FormControlLabel
+                    control={<Checkbox checked={form.reloadServerDb} onChange={e => set({ reloadServerDb: e.target.checked })} />}
+                    label="Delete the saved server database and download it again" />
+                <FormHelperText>
+                    The server database is saved in the destination's tmp/hashIndex folder and reused by later runs.
+                    Tick this when the server's data changed.
+                </FormHelperText>
+            </div>
             <RemoteActions>
                 <Button onClick={() => dispatch(closeRemoteScreen())}>Cancel</Button>
                 <Button variant="contained" disabled={!isRemoteFormValid(form)} onClick={() => dispatch(RemoteSendPlan(form))}>Send</Button>
