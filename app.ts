@@ -27,7 +27,7 @@ import * as dbImport from "./compareImg/dbImport";
 import { hashFor } from "./thumbnails/cache";
 import * as onnxDetector from "./objectDetection/onnxDetector";
 import * as MediaStore from "./mediaDb/MediaStore";
-import { readMaloi, applyMaloi, splitClassNames } from "./objectDetection/maloi";
+import { readMaloi, applyMaloi, splitClassNames, readDetectionSet, saveDetectionSet, type DetectionSet } from "./objectDetection/maloi";
 import * as superPipeline from "./pipeline/superPipeline";
 import * as pipelineRun from "./pipeline/PipelineRun";
 import * as ThumbnailService from "./thumbnails/ThumbnailService";
@@ -698,6 +698,22 @@ ipcMain.on("rebuildIndex", () => { if (!rejectIfBusy()) rebuildIndex(); });
 // "open recursively" button) never sets this, so it stays a no-op for them.
 let superExecutionInProgress = false;
 
+// The classes, groups, focus and unfocus the super run was started with, read
+// right after its model pick (a .maloi pick saves them into the folder that
+// was open then). notifyMediaLoadComplete saves them into the scanned folder.
+// null when they could not be read: only the class list is carried over then.
+let superDetectionSet: DetectionSet | null = null;
+
+const readActiveDetectionSet = (): DetectionSet | null => {
+    try {
+        MediaStore.ensureReady();
+        return readDetectionSet(onnxDetector.getClassNames(), MediaStore);
+    } catch (error) {
+        console.error("could not read the detection classes, groups, focus and unfocus", error);
+        return null;
+    }
+};
+
 // pipelineRun's stage list for the loadSuperRecursive chain - order matches
 // the awaits in runSuperExecutionPipeline below. "scan" itself has no
 // tracked progress (the folder walk's file count isn't known upfront, and
@@ -1175,6 +1191,7 @@ const startSuperExecution = async (kind: string, background: boolean): Promise<v
     // recursive while the first click's model dialog is still open" - not
     // just the scan/index/detect/duplicates stages that follow it.
     if (!pipelineRun.begin(kind, SUPER_STAGES)) return;
+    superDetectionSet = readActiveDetectionSet();
     if (background) backgroundMediaBuffer = [];
     pipelineRun.startStage("scan");
     updateMenu();
@@ -1198,6 +1215,7 @@ const loadSuperBackground = (): Promise<void> => startSuperExecution(SUPER_BACKG
 const cancelSuperExecutionIfPending = (): void => {
     if (!superExecutionInProgress) return;
     superExecutionInProgress = false;
+    superDetectionSet = null;
     backgroundMediaBuffer = null;
     pipelineRun.cancel("No folder chosen");
     updateMenu();
@@ -1224,10 +1242,29 @@ const notifyMediaLoadComplete = (): void => {
         // here, now that the correct folder's DB is the one open (from this
         // scan's own MediaStore.ensureReady calls) and right before the
         // pipeline reads/writes it - saveDetectionClasses/getOrCreateModelPath
-        // are both idempotent so this is safe to redo.
-        MediaStore.ensureReady();
-        MediaStore.saveDetectionClasses(onnxDetector.getClassNames());
-        if (onnxDetector.getModelPath()) MediaStore.getOrCreateModelPath(onnxDetector.getModelPath() as string);
+        // are both idempotent so this is safe to redo. The groups, focus and
+        // unfocus go with the classes (their ids index into that list), and
+        // the detector gets the run's classes back: opening the detection
+        // grid during the scan reloads the scanned folder's old list into it.
+        const set = superDetectionSet;
+        superDetectionSet = null;
+        try {
+            MediaStore.ensureReady();
+            if (set) {
+                saveDetectionSet(set, MediaStore);
+                onnxDetector.setClassNames(set.classNames);
+            } else {
+                MediaStore.saveDetectionClasses(onnxDetector.getClassNames());
+            }
+            if (onnxDetector.getModelPath()) MediaStore.getOrCreateModelPath(onnxDetector.getModelPath() as string);
+            mainWindow!.webContents.send("detectionClassesLoaded", { names: onnxDetector.getClassNames(), groups: MediaStore.getDetectionGroups(), focus: MediaStore.getDetectionFocus(), unfocus: MediaStore.getDetectionUnfocus() });
+        } catch (error) {
+            // Without this the pipeline would stay "running" with nothing left to end it.
+            console.error("could not save the model's classes into the scanned folder", error);
+            flushBackgroundMedia();
+            pipelineRun.fail(`Could not save the model's classes into the scanned folder: ${(error as Error).message}`);
+            return;
+        }
         runSuperExecutionPipeline().catch(error => {
             // runSuperExecutionPipeline already reports failures through
             // pipelineRun.fail internally - this catch only guards against a
