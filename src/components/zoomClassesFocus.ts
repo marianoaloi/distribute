@@ -42,8 +42,7 @@ export interface FocusStyles {
     viewport: CSSProperties
     // ImgWrapper: shifted so the region's corner sits at the viewport's.
     wrapper: CSSProperties
-    // The image at its scaled size. The max-size/transform overrides cancel
-    // the CleaningServices button's imageAddaptScreen class while focused.
+    // The image at its scaled size.
     image: CSSProperties
 }
 
@@ -73,9 +72,6 @@ export const focusStyles = (region: Region, natural: Size, view: Size, zoom: num
         image: {
             width: imageW,
             height: imageH,
-            maxWidth: 'none',
-            maxHeight: 'none',
-            transform: 'none',
         },
     }
 }
@@ -130,7 +126,9 @@ export const useClassesFocus = (open: boolean, boxes: DetectionBox[], src: strin
     }
 
     const region = mode === 'all' ? classesRegion(boxes) : mode === 'focus' ? classesRegion(focusBoxes) : undefined
-    const styles = region && natural?.src === src ? focusStyles(region, natural, view, zoom) : undefined
+    // The natural size of THIS media only (null until it has loaded).
+    const naturalSize: Size | null = natural?.src === src ? { w: natural.w, h: natural.h } : null
+    const styles = region && naturalSize ? focusStyles(region, naturalSize, view, zoom) : undefined
     const missing = focusNames.size === 0 ? 'this folder has no .maloi focus classes'
         : focusBoxes.length === 0 ? 'no focus class detected on this media' : ''
     const titles = {
@@ -138,5 +136,5 @@ export const useClassesFocus = (open: boolean, boxes: DetectionBox[], src: strin
         focus: mode !== 'focus' ? `Zoom the image to the area of its .maloi focus classes${missing && ` - ${missing}`} (E)`
             : missing ? `Zoom to focus classes is on, but ${missing}: showing the whole image (E)` : 'Show the whole image (E)',
     }
-    return { mode, toggle, titles, containerRef: setContainer, onImageLoad, styles }
+    return { mode, toggle, titles, containerRef: setContainer, onImageLoad, styles, view, naturalSize }
 }

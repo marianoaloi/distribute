@@ -10,6 +10,7 @@ import { configurationsSelector, setVideoPlaybackRate, setVideoVolume } from "..
 import { DetectionBoxOutline, DetectionBoxLabel } from "./objectDetectionGrid.styled"
 import { classCounts, useClassResumeMark } from "./classFilter"
 import { useClassesFocus } from "./zoomClassesFocus"
+import { imageStyles } from "./imageFit"
 
 interface ModalZoomMethods {
     chamgeImageClass: () => void,
@@ -58,7 +59,6 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
     ({ mediaWithPreview, handleExternalClose, openModal, onNext, onPrev, classesGroup }, ref) => {
 
         const imgRef = useRef<HTMLImageElement | null>(null)
-        const divImgRef = useRef<HTMLDivElement | null>(null)
         const videoRef = useRef<HTMLVideoElement | null>(null)
         const dispatch = useDispatch();
         const config = useSelector(configurationsSelector)
@@ -105,6 +105,12 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         // Header toggles / W (all classes) and E (.maloi focus classes only), kept in the configuration so they
         // carry to the next media: show only the area spanned by those boxes, zoom slider / Ctrl+wheel on top. Images/GIFs only.
         const classesFocus = useClassesFocus(!!openModal, detectedObjects, toMediaUrl(mediaWithPreview.path), imageZoom)
+        // Images open fitted into the screen (a big one shrinks, the zoom applies
+        // on top); the CleaningServices button / its key switches to the real size
+        // and back. Kept for the next media.
+        const [fitToScreen, setFitToScreen] = useState(true)
+        const toggleFitToScreen = () => setFitToScreen(v => !v)
+        const plainImage = imageStyles(classesFocus.naturalSize, classesFocus.view, imageZoom, fitToScreen)
 
         // Floor of 0.001 (0.1%) rather than 0, same as minVolume: a 0 would be
         // persisted (saveVideoVolume) and open every next video silent.
@@ -153,7 +159,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         useImperativeHandle(ref, () => ({
             chamgeImageClass() {
                 if (imgRef.current)
-                    imageUnset()
+                    toggleFitToScreen()
             },
             fullScreenVideo() {
                 if (videoRef.current)
@@ -234,25 +240,6 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             changeFilter()
         };
 
-        const imageUnset = () => {
-            const imgCurrent = imgRef.current
-            const divImgCurrent = divImgRef.current
-            if (!divImgCurrent)
-                return
-            if (!imgCurrent)
-                return
-            if (imgCurrent.classList.contains("imageAddaptScreen")) {
-                imgCurrent.classList.remove("imageAddaptScreen")
-                divImgCurrent.classList.remove("divAddaptScreen")
-            } else {
-                imgCurrent.classList.add("imageAddaptScreen")
-                divImgCurrent.classList.add("divAddaptScreen")
-            }
-
-            imgCurrent.focus()
-
-        }
-
         function startVid(event: SyntheticEvent<HTMLVideoElement, Event>): void {
             const video = event.currentTarget
             if (!video) return
@@ -330,7 +317,10 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                     </>
                     :
                     <>
-                        <IconButton onClick={imageUnset}><CleaningServices /></IconButton>
+                        <IconButton onClick={toggleFitToScreen} color={fitToScreen ? "primary" : "default"}
+                            title={fitToScreen ? "Show the image at its real size" : "Fit the image into the screen"}>
+                            <CleaningServices />
+                        </IconButton>
                         <Slider
                             aria-label="Zoom"
                             value={imageZoom}
@@ -459,10 +449,10 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                                 <>
                                     {/* Always rendered so toggling the mode doesn't remount the image (and drop its contrast/brightness filter). */}
                                     <div style={classesFocus.styles?.viewport ?? { display: 'contents' }}>
-                                    <ImgWrapper ref={divImgRef} style={classesFocus.styles?.wrapper}>
+                                    <ImgWrapper style={classesFocus.styles?.wrapper ?? plainImage.wrapper}>
                                         <ImgPresentation
                                             draggable={false}
-                                            style={classesFocus.styles?.image ?? { zoom: imageZoom }}
+                                            style={classesFocus.styles?.image ?? plainImage.image}
                                             onLoad={classesFocus.onImageLoad}
                                             ref={imgRef} src={toMediaUrl(mediaWithPreview.path)}
                                             alt={mediaWithPreview.path} title={`${mediaWithPreview.path}\n${prettifySizeF(mediaWithPreview.size)}`} ></ImgPresentation>
