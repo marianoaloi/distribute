@@ -152,25 +152,32 @@ export const Folders: React.FC<{ mediaOnlyCopy?: Media, handleExternalClose?: an
         // visible instead of vanishing from the grid while still sitting in
         // the source folder. A copy never marks anything deleted at all,
         // since the source file is deliberately left in place.
-        function sendSelected(folder: string): void {
+        // Right-click (`copy`) always copies, whatever "Only Copy" says.
+        function sendSelected(folder: string, copy: boolean): void {
             if (!mediaOnlyCopy) {
 
                 // Imported fake items represent files in OTHER folders — even
                 // when checked they must never be moved (app.js re-filters too).
                 const mediasFilter = medias.filter(m => m.checked && !m.deleted && !m.imported)
-                SendSelectedFiles(folder, false, mediasFilter)
+                SendSelectedFiles(folder, copy, mediasFilter)
 
             } else {
 
                 const aux = { ...mediaOnlyCopy }
                 aux.checked = true
-                SendSelectedFiles(folder, onlyCopy, [aux])
+                SendSelectedFiles(folder, copy || onlyCopy, [aux])
                 handleExternalClose();
             }
         }
 
+        const title = mediaOnlyCopy
+            ? `Click: ${onlyCopy ? "copy" : "move"} to ${fol} · Right-click: copy to ${fol}`
+            : `Click: move the checked media to ${fol} · Right-click: copy them to ${fol}`
+
         return <>
-            <ButtonFolder variant="contained" onClick={() => sendSelected(fol)} >{fol} </ButtonFolder>
+            <ButtonFolder variant="contained" title={title}
+                onClick={() => sendSelected(fol, false)}
+                onContextMenu={(ev) => { ev.preventDefault(); sendSelected(fol, true) }} >{fol} </ButtonFolder>
             <ButtonDelete title={`delete ${fol}`} onClick={() => handleClickOpenDelete(fol)}><Delete fontSize="small" /></ButtonDelete>
         </>
     }

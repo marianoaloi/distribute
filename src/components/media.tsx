@@ -60,7 +60,7 @@ export const MediaIMG: React.FC<TheMediaProps> = ({ media, lastClickedEvent,
     }
 
     const mouseMoveOpen = (event: React.MouseEvent<HTMLDivElement, MouseEvent>) => {
-        if (event.ctrlKey && !event.shiftKey)
+        if (event.shiftKey && !event.ctrlKey)
             openPreview()
     }
 
