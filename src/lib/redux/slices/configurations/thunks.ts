@@ -1,5 +1,6 @@
 import { createAction } from "@reduxjs/toolkit";
 import { ClassFilter, ClassPresence } from "../../../../entity/FilterMedia";
+import type { FolderSettings } from "./folderSettings";
 
 
 export const zoomIn = createAction(
@@ -63,6 +64,24 @@ export const setZoomToClasses = createAction(
     'config/setZoomToClasses',
     (zoomToClasses: ZoomToClassesMode) => ({
         payload: zoomToClasses
+    })
+)
+
+// The zoom modal's images: fitted into the screen (true) or at real size.
+export const setFitToScreen = createAction(
+    'config/setFitToScreen',
+    (fitToScreen: boolean) => ({
+        payload: fitToScreen
+    })
+)
+
+// The opened folder's saved settings (folderSettings.ts), already checked:
+// a field left out keeps its current value. Handled by the configuration,
+// duplicates and folders reducers.
+export const applyFolderSettings = createAction(
+    'config/applyFolderSettings',
+    (settings: Partial<FolderSettings>) => ({
+        payload: settings
     })
 )
 

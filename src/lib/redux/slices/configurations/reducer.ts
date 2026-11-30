@@ -1,5 +1,5 @@
 import { createReducer } from "@reduxjs/toolkit"
-import { mediaLoadComplete, mediaLoadStart, setClassFilter, setClassPresence, setMediaType, setPage, setPostsPerPage, setScrollPosition, setVideoPlaybackRate, setVideoVolume, setZoomToClasses, ZoomToClassesMode, zoomIn, zoomOut } from "./thunks"
+import { applyFolderSettings, mediaLoadComplete, mediaLoadStart, setClassFilter, setFitToScreen, setClassPresence, setMediaType, setPage, setPostsPerPage, setScrollPosition, setVideoPlaybackRate, setVideoVolume, setZoomToClasses, ZoomToClassesMode, zoomIn, zoomOut } from "./thunks"
 import { populateArray } from "../media/media.reduce"
 import { loadPersistedConfig } from "./persistConfig"
 import { ClassFilter, ClassPresence } from "../../../../entity/FilterMedia"
@@ -15,6 +15,7 @@ interface Config {
     videoVolume: number
     videoPlaybackRate: number
     zoomToClasses: ZoomToClassesMode
+    fitToScreen: boolean
     classFilter: ClassFilter
     classPresence: ClassPresence
 }
@@ -28,6 +29,7 @@ const initialState: Config = {
     videoVolume: 0.05,
     videoPlaybackRate: 1,
     zoomToClasses: 'off',
+    fitToScreen: true,
     classFilter: [],
     classPresence: '',
     ...loadPersistedConfig(),
@@ -70,6 +72,26 @@ export const ConfigReduce = createReducer(initialState, (build) => {
         ...state,
         zoomToClasses: action.payload
     }))
+    build.addCase(setFitToScreen, (state, action) => ({
+        ...state,
+        fitToScreen: action.payload
+    }))
+    // Only the fields the folder had saved; page and scroll are left alone.
+    build.addCase(applyFolderSettings, (state, action) => {
+        const s = action.payload
+        return {
+            ...state,
+            ...(s.pxzoom !== undefined && { pxzoom: s.pxzoom }),
+            ...(s.postsPerPage !== undefined && { postsPerPage: s.postsPerPage }),
+            ...(s.mediaType !== undefined && { mediaType: s.mediaType ?? undefined }),
+            ...(s.videoVolume !== undefined && { videoVolume: s.videoVolume }),
+            ...(s.videoPlaybackRate !== undefined && { videoPlaybackRate: s.videoPlaybackRate }),
+            ...(s.zoomToClasses !== undefined && { zoomToClasses: s.zoomToClasses }),
+            ...(s.fitToScreen !== undefined && { fitToScreen: s.fitToScreen }),
+            ...(s.classFilter !== undefined && { classFilter: s.classFilter }),
+            ...(s.classPresence !== undefined && { classPresence: s.classPresence }),
+        }
+    })
     build.addCase(setPage, (state, action) => ({
         ...state,
         page: action.payload

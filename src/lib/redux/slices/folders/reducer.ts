@@ -1,5 +1,6 @@
 import { createReducer, WritableDraft } from "@reduxjs/toolkit"
 import { addFolder, removeFolder, resetFolders, setSplitMoveCheckedFolder, setSplitMoveUncheckedFolder } from "./thunks"
+import { applyFolderSettings } from "../configurations/thunks"
 
 
 interface FoldersDistribute {
@@ -37,6 +38,13 @@ export const FolderReduce = createReducer(initialState, (build) => {
     build.addCase(setSplitMoveCheckedFolder, (state, action) => ({
         ...state,
         splitMoveCheckedFolder: action.payload
+    }))
+    // The opened folder's saved buttons and split-move destinations.
+    build.addCase(applyFolderSettings, (state, action) => ({
+        ...state,
+        ...(action.payload.folders !== undefined && { folders: action.payload.folders }),
+        ...(action.payload.splitMoveUncheckedFolder !== undefined && { splitMoveUncheckedFolder: action.payload.splitMoveUncheckedFolder }),
+        ...(action.payload.splitMoveCheckedFolder !== undefined && { splitMoveCheckedFolder: action.payload.splitMoveCheckedFolder }),
     }))
 })
 

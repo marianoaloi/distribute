@@ -65,6 +65,7 @@ export const createMediaSchema = (database: Database.Database): void => {
     // rootPath (the absolute folder the stored paths were last relative to,
     // so dbImport can resolve an exported copy's paths) and pathFormat
     // (whether the relative-path conversion has run) - see relativePaths.ts.
+    // Also uiSettings: the folder's UI settings as JSON (folderSettings.ts).
     database.exec(`
         CREATE TABLE IF NOT EXISTS folder_meta (
             key   TEXT PRIMARY KEY,

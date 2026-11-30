@@ -2,7 +2,8 @@ import { addListinActualArray, addOnceMedia, confirmFileMoved, confirmFileUnmove
 import { example } from './populateExample';
 import { Media } from '../../../../entity/Media';
 import { addFolder, resetFolders } from '../folders';
-import { mediaLoadComplete, mediaLoadStart, zoomIn, zoomOut } from '../configurations';
+import { applyFolderSettings, mediaLoadComplete, mediaLoadStart, zoomIn, zoomOut } from '../configurations';
+import { sanitizeFolderSettings } from '../configurations/folderSettings';
 import { DuplicateAlgorithm, setDuplicateAlgorithm, setDuplicateGroups, indexRebuildFinished, setIndexRebuildProgress, databaseExportFinished, databaseImportFinished, setMediaFrames } from '../duplicates';
 import { setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, setModelPath, setDetectionClasses, setDetectionSize, DetectionGroup } from '../detections';
 import { setPipelineProgress, pipelineFinished, pipelineRejected, PipelineSnapshot } from '../pipeline';
@@ -27,7 +28,7 @@ export const ElectronConnection = () => {
 
     return (dispatch: any, getState: () => any) => {
         if (ipcRender) {
-            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'undoAvailable', 'undoFinished', 'sortByKindFinished'];
+            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'undoAvailable', 'undoFinished', 'sortByKindFinished', 'folderSettingsLoaded'];
             [...channels, ...REMOTE_CHANNELS].forEach(ch => ipcRender.removeAllListeners(ch));
             registerRemoteListeners(dispatch);
 
@@ -116,6 +117,11 @@ export const ElectronConnection = () => {
             })
             ipcRender.on('menuOpen', (e: any, folders: string[]) => {
                 folders.forEach(folder => dispatch(addFolder(folder)))
+            })
+            // The opened folder's saved settings (only sent when it has some -
+            // a folder without them keeps the current settings).
+            ipcRender.on('folderSettingsLoaded', (e: any, settings: unknown) => {
+                dispatch(applyFolderSettings(sanitizeFolderSettings(settings)))
             })
             ipcRender.on('resetFolders', () => {
                 dispatch(resetFolders())

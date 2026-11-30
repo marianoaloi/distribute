@@ -6,7 +6,7 @@ import { IconButton, Slider, Modal } from "@mui/material"
 import { toMediaUrl } from "../lib/mediaUrl"
 import { ArrowBackIos, ArrowForwardIos, CleaningServices, Label, ContentCopy, Check, Image, CenterFocusStrong, FilterCenterFocus } from "@mui/icons-material"
 import { updateArrayItem, useDispatch, useSelector, selectDetections, selectMediaFrames, selectMediaFrameBoxes, GetMediaFrames } from "../lib/redux"
-import { configurationsSelector, setVideoPlaybackRate, setVideoVolume } from "../lib/redux/slices/configurations"
+import { configurationsSelector, setFitToScreen, setVideoPlaybackRate, setVideoVolume } from "../lib/redux/slices/configurations"
 import { DetectionBoxOutline, DetectionBoxLabel } from "./objectDetectionGrid.styled"
 import { classCounts, useClassResumeMark } from "./classFilter"
 import { useClassesFocus } from "./zoomClassesFocus"
@@ -107,9 +107,10 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         const classesFocus = useClassesFocus(!!openModal, detectedObjects, toMediaUrl(mediaWithPreview.path), imageZoom)
         // Images open fitted into the screen (a big one shrinks, the zoom applies
         // on top); the CleaningServices button / its key switches to the real size
-        // and back. Kept for the next media.
-        const [fitToScreen, setFitToScreen] = useState(true)
-        const toggleFitToScreen = () => setFitToScreen(v => !v)
+        // and back. Kept in the configuration: carries to the next media and is
+        // saved with the folder's settings.
+        const fitToScreen = config.fitToScreen
+        const toggleFitToScreen = () => dispatch(setFitToScreen(!fitToScreen))
         const plainImage = imageStyles(classesFocus.naturalSize, classesFocus.view, imageZoom, fitToScreen)
 
         // Floor of 0.001 (0.1%) rather than 0, same as minVolume: a 0 would be

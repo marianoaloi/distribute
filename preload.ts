@@ -49,6 +49,7 @@ const ipc = {
             'remoteCancel',
             'remoteStatus',
             'remoteShowInFolder',
+            'saveFolderSettings',
         ],
         // From main to render.
         'receive': ['directoryOpen',
@@ -109,6 +110,7 @@ const ipc = {
             'remoteProgress',
             'remoteFinished',
             'remoteState',
+            'folderSettingsLoaded',
         ]
     }
 };

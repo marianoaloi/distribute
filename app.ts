@@ -20,13 +20,14 @@ protocol.registerSchemesAsPrivileged([
 
 import os from 'os';
 import * as util from "./util";
-import { getActiveRoot, moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
+import { getActiveRoot, hasActiveFolder, moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
 import * as duplicateFinder from "./compareImg/duplicateFinder";
 import * as compareImgStore from "./compareImg/HashStore";
 import * as dbImport from "./compareImg/dbImport";
 import { hashFor } from "./thumbnails/cache";
 import * as onnxDetector from "./objectDetection/onnxDetector";
 import * as MediaStore from "./mediaDb/MediaStore";
+import { createFolderSettingsSaver } from "./mediaDb/folderSettings";
 import { readMaloi, applyMaloi, splitClassNames, readDetectionSet, saveDetectionSet, type DetectionSet } from "./objectDetection/maloi";
 import * as superPipeline from "./pipeline/superPipeline";
 import * as pipelineRun from "./pipeline/PipelineRun";
@@ -204,6 +205,21 @@ pipelineRun.configure({
 
 let mainWindow: BrowserWindow | null;
 
+// The opened folder's UI settings, one JSON row of its index.db (see
+// mediaDb/folderSettings.ts). Written a moment after the last change, and
+// flushed before every folder switch and before the app closes.
+const folderSettings = createFolderSettingsSaver({
+    store: { read: MediaStore.getFolderSettings, write: MediaStore.saveFolderSettings },
+    canWrite: hasActiveFolder,
+});
+
+// Right after a folder switch: its saved settings to the renderer. A folder
+// with none sends nothing, so the current settings stay.
+const sendFolderSettings = (): void => {
+    const settings = folderSettings.load();
+    if (settings && mainWindow) mainWindow.webContents.send("folderSettingsLoaded", settings);
+};
+
 // The Remote Duplication Resolver (remote/): a run copies, verifies and then
 // removes originals on a server, so it must not overlap a pipeline run, and
 // the app must not quit mid-transfer without cancelling it.
@@ -216,7 +232,10 @@ const remoteApi: RemoteIpcHandle = registerRemoteIpc({
     plannerDeps: realPlannerDeps(),
     runner: createRunner(realRunDeps(connectRemote, (destRoot) => {
         // The app's global index handle may point at the destination folder: release it so the import owns the file.
-        if (path.resolve(getActiveRoot()) === path.resolve(destRoot)) compareImgStore.closeConnection();
+        if (path.resolve(getActiveRoot()) === path.resolve(destRoot)) {
+            folderSettings.flush();
+            compareImgStore.closeConnection();
+        }
     })),
 });
 let fileGlobal: string | undefined;
@@ -301,11 +320,14 @@ app.on("ready", () => {
 });
 
 app.on("window-all-closed", function () {
+    // On Windows/Linux this exits right away, without before-quit.
+    folderSettings.flush();
     if (isMac) app.quit();
     else process.exit(0);
 });
 
 app.on('before-quit', () => {
+    folderSettings.flush();
     remoteApi.cancelForQuit();
     if (mainWindow) {
         mainWindow.removeAllListeners('close');
@@ -326,11 +348,14 @@ ipcMain.on("open", () => {
     if (fileGlobal) options.defaultPath = fileGlobal;
     dialog.showOpenDialog(options).then(file => {
         if (!file.canceled) {
+            // Pending settings belong to the folder being left.
+            folderSettings.flush();
             fileGlobal = file.filePaths[0];
             setActiveFolder(fileGlobal);
             redirectToActiveFolder();
             compareImgStore.closeConnection();
             resetUndoForNewFolder();
+            sendFolderSettings();
         }
         openfile();
     }).catch(err => {
@@ -338,6 +363,11 @@ ipcMain.on("open", () => {
     })
         .finally();
 
+});
+
+// A settings snapshot, sent by the renderer only when a setting changed.
+ipcMain.on("saveFolderSettings", (event: IpcMainEvent, settings: unknown) => {
+    folderSettings.queue(settings);
 });
 
 ipcMain.on("process", async (event: IpcMainEvent, data: ProcessPayload) => {
@@ -1141,11 +1171,14 @@ const loadRecursive = async (): Promise<void> => {
 // Shared by the "Load recursive" dialog and a folder dropped from the OS onto
 // the window: makes rootFolder the active folder and scans it recursively.
 const startRecursiveScan = (rootFolder: string): void => {
+    // Pending settings belong to the folder being left.
+    folderSettings.flush();
     setActiveFolder(rootFolder);
     redirectToActiveFolder();
     fileGlobal = rootFolder;
     compareImgStore.closeConnection();
     resetUndoForNewFolder();
+    sendFolderSettings();
 
     mainWindow!.webContents.send("cleanGrid");
     mainWindow!.webContents.send("mediaLoadStart");

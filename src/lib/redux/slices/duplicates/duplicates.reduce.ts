@@ -1,5 +1,6 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 import type { DetectionBox } from "../detections/detections.reduce";
+import { applyFolderSettings } from "../configurations/thunks";
 
 interface IndexRebuildProgress {
     processed: number
@@ -125,7 +126,13 @@ const duplicatesSlice = createSlice({
                 ),
             },
         }),
-    }
+    },
+    extraReducers: (builder) => {
+        // The opened folder's saved duplicate algorithm.
+        builder.addCase(applyFolderSettings, (state, action) => {
+            if (action.payload.duplicateAlgorithm !== undefined) state.algorithm = action.payload.duplicateAlgorithm
+        })
+    },
 })
 
 export const { setDuplicateAlgorithm, setDuplicateGroups, clearDuplicateGroups, startIndexRebuild, setIndexRebuildProgress, indexRebuildFinished, startDatabaseExport, databaseExportFinished, startDatabaseImport, databaseImportFinished, setMediaFrames } = duplicatesSlice.actions;

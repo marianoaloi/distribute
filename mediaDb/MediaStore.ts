@@ -250,6 +250,18 @@ export const countMediaMissingContentMd5 = (): number => {
     return row.c;
 };
 
+// The folder's UI settings as one JSON row of folder_meta (see folderSettings.ts).
+const FOLDER_SETTINGS_KEY = "uiSettings";
+
+export const getFolderSettings = (): string | null =>
+    (HashStore.getDb().prepare("SELECT value FROM folder_meta WHERE key = ?").get(FOLDER_SETTINGS_KEY) as { value: string | null } | undefined)?.value ?? null;
+
+export const saveFolderSettings = (json: string): void => {
+    HashStore.getDb()
+        .prepare("INSERT INTO folder_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(FOLDER_SETTINGS_KEY, json);
+};
+
 export const getDetectionClasses = (): string[] => {
     const db = HashStore.getDb();
     return (db.prepare("SELECT name FROM detection_class ORDER BY classId ASC").all() as Array<{ name: string }>).map((r) => r.name);

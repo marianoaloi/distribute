@@ -1,7 +1,8 @@
 import { createLogger } from 'redux-logger'
 import { mediasApi } from "./slices/media/media.reduce";
-import { setPage, setPostsPerPage, setScrollPosition } from "./slices/configurations";
+import { applyFolderSettings, setPage, setPostsPerPage, setScrollPosition } from "./slices/configurations";
 import { savePersistedConfig } from "./slices/configurations/persistConfig";
+import { createFolderSettingsMiddleware, sendFolderSettingsToMain } from "./slices/configurations/folderSettings";
 
 const PERSISTED_ACTION_TYPES: string[] = [setPage.type, setPostsPerPage.type, setScrollPosition.type];
 
@@ -19,8 +20,14 @@ const persistConfigMiddleware = (store: any) => (next: any) => (action: any) => 
     return result;
 };
 
+// Sends the folder's settings to the main process (saved in its index.db) only
+// when one of them changed - scroll/page are not settings, so scrolling sends
+// nothing. See slices/configurations/folderSettings.ts.
+const folderSettingsMiddleware = createFolderSettingsMiddleware(sendFolderSettingsToMain, applyFolderSettings.type);
+
 const middleware = [
     persistConfigMiddleware,
+    folderSettingsMiddleware,
     createLogger({
         duration: true,
         timestamp: false,
