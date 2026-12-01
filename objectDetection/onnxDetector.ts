@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { execFile } from "child_process";
 import { Jimp, ResizeStrategy } from "jimp";
 import * as ort from "onnxruntime-node";
 
@@ -91,33 +92,58 @@ export const setExecutionProvider = (choice: ExecutionProviderChoice): void => {
 // The provider the current session was created with (null before one exists).
 export const getActiveExecutionProvider = (): "cuda" | "cpu" | null => activeProvider;
 
-// onnxruntime only says "Failed to load shared library" when one of the CUDA
-// provider's own dependencies is missing: point at the file to inspect.
+// onnxruntime's own errors ("Failed to load shared library", or a cuDNN
+// abort) don't say what to fix: point at the provider file to inspect.
 const cudaProviderHint = (): string => {
     try {
         const pkg = path.dirname(require.resolve("onnxruntime-node/package.json"));
         const lib = path.join(pkg, "bin", "napi-v6", process.platform, process.arch, "libonnxruntime_providers_cuda.so");
         return fs.existsSync(lib)
-            ? ` (list its missing CUDA/cuDNN libraries with: ldd ${lib} | grep "not found")`
+            ? ` (it needs CUDA 13 and a cuDNN 9 built for CUDA 13; list missing libraries with: ldd ${lib} | grep "not found")`
             : ` (${lib} is not installed: ONNXRUNTIME_NODE_INSTALL=cuda12 node ${path.join(pkg, "script", "install.js")})`;
     } catch {
         return "";
     }
 };
 
+const CUDA_PROBE_TIMEOUT_MS = 180_000;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-9;]*m/g;
+
+// Runs the model once on CUDA in a child process (cudaProbe.ts): a setup
+// that loads but aborts on the first run would otherwise kill this process.
+// Resolves null when CUDA works, else why not.
+const probeCuda = (model: string): Promise<string | null> => new Promise((resolve) => {
+    execFile(
+        process.execPath,
+        [path.join(__dirname, "cudaProbe.js"), model, String(getSize()), String(CUDA_DEVICE_ID)],
+        { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: CUDA_PROBE_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 1 << 20 },
+        (error, stdout, stderr) => {
+            if (!error) { resolve(null); return; }
+            const lines = `${stdout}\n${stderr}`.replace(ANSI, "").split("\n").map(line => line.trim()).filter(Boolean);
+            const detail = lines.slice(-2).join(" | ") || "no output";
+            resolve(`${detail}${error.signal ? ` (${error.signal})` : ""}`);
+        },
+    );
+});
+
 const createSession = async (): Promise<ort.InferenceSession> => {
     const model = modelPath as string;
     if (providerChoice !== "cpu") {
-        try {
-            // onnxruntime places any op the CUDA provider lacks on the CPU itself.
-            const session = await ort.InferenceSession.create(model, { executionProviders: [{ name: "cuda", deviceId: CUDA_DEVICE_ID }] });
-            activeProvider = "cuda";
-            return session;
-        } catch (error) {
-            const reason = (error as Error).message.split("\n")[0] + cudaProviderHint();
-            if (providerChoice === "cuda") throw new Error(`cannot run the model on the GPU (CUDA execution provider): ${reason}`);
-            console.warn(`onnxDetector: CUDA execution provider unavailable, running the model on the CPU - ${reason}`);
+        let reason = await probeCuda(model);
+        if (reason === null) {
+            try {
+                // onnxruntime places any op the CUDA provider lacks on the CPU itself.
+                const session = await ort.InferenceSession.create(model, { executionProviders: [{ name: "cuda", deviceId: CUDA_DEVICE_ID }] });
+                activeProvider = "cuda";
+                return session;
+            } catch (error) {
+                reason = (error as Error).message.split("\n")[0];
+            }
         }
+        reason += cudaProviderHint();
+        if (providerChoice === "cuda") throw new Error(`cannot run the model on the GPU (CUDA execution provider): ${reason}`);
+        console.warn(`onnxDetector: CUDA execution provider unusable, running the model on the CPU - ${reason}`);
     }
     const session = await ort.InferenceSession.create(model);
     activeProvider = "cpu";
