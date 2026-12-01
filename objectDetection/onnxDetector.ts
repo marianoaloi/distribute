@@ -1,10 +1,12 @@
 import fs from "fs";
+import path from "path";
 import { Jimp, ResizeStrategy } from "jimp";
 import * as ort from "onnxruntime-node";
 
 import type { DetectionBox } from "../types/domain";
 import type { Normalization } from "./maloi";
 import { CONF, IOU, decodeDetections, type LetterboxGeometry } from "./yoloDecode";
+import { letterboxJpeg, stretchJpeg } from "./ffmpegDecode";
 
 // Set by the renderer's "choose model" file dialog (see app.js's
 // chooseOnnxModel handler) - no longer a fixed path under ./xcxv.
@@ -69,9 +71,91 @@ export const setModelPath = (newPath: string): void => {
 
 export const getModelPath = (): string | null => modelPath;
 
+// Where the model runs. "cpu" (the GUI default): onnxruntime's CPU provider.
+// "cuda": NVIDIA GPU through onnxruntime's CUDA provider (Linux x64 with
+// the provider libraries installed - onnxruntime-node 1.27's are linked
+// against CUDA 13 and cuDNN 9) - session creation fails if it can't load.
+// "auto": CUDA when it loads, else the CPU, with a warning. Set by the
+// headless CLI from LSR_ORT_EP.
+export type ExecutionProviderChoice = "auto" | "cuda" | "cpu";
+let providerChoice: ExecutionProviderChoice = "cpu";
+let activeProvider: "cuda" | "cpu" | null = null;
+const CUDA_DEVICE_ID = 0;
+
+export const setExecutionProvider = (choice: ExecutionProviderChoice): void => {
+    if (choice === providerChoice) return;
+    providerChoice = choice;
+    sessionPromise = null;
+};
+
+// The provider the current session was created with (null before one exists).
+export const getActiveExecutionProvider = (): "cuda" | "cpu" | null => activeProvider;
+
+// onnxruntime only says "Failed to load shared library" when one of the CUDA
+// provider's own dependencies is missing: point at the file to inspect.
+const cudaProviderHint = (): string => {
+    try {
+        const pkg = path.dirname(require.resolve("onnxruntime-node/package.json"));
+        const lib = path.join(pkg, "bin", "napi-v6", process.platform, process.arch, "libonnxruntime_providers_cuda.so");
+        return fs.existsSync(lib)
+            ? ` (list its missing CUDA/cuDNN libraries with: ldd ${lib} | grep "not found")`
+            : ` (${lib} is not installed: ONNXRUNTIME_NODE_INSTALL=cuda12 node ${path.join(pkg, "script", "install.js")})`;
+    } catch {
+        return "";
+    }
+};
+
+const createSession = async (): Promise<ort.InferenceSession> => {
+    const model = modelPath as string;
+    if (providerChoice !== "cpu") {
+        try {
+            // onnxruntime places any op the CUDA provider lacks on the CPU itself.
+            const session = await ort.InferenceSession.create(model, { executionProviders: [{ name: "cuda", deviceId: CUDA_DEVICE_ID }] });
+            activeProvider = "cuda";
+            return session;
+        } catch (error) {
+            const reason = (error as Error).message.split("\n")[0] + cudaProviderHint();
+            if (providerChoice === "cuda") throw new Error(`cannot run the model on the GPU (CUDA execution provider): ${reason}`);
+            console.warn(`onnxDetector: CUDA execution provider unavailable, running the model on the CPU - ${reason}`);
+        }
+    }
+    const session = await ort.InferenceSession.create(model);
+    activeProvider = "cpu";
+    return session;
+};
+
 const getSession = (): Promise<ort.InferenceSession> => {
-    if (!sessionPromise) sessionPromise = ort.InferenceSession.create(modelPath as string);
+    if (!sessionPromise) sessionPromise = createSession();
     return sessionPromise;
+};
+
+// Loads the model now (instead of on the first detect()), so a run can
+// report the provider in use - or a model/provider that can't load - up front.
+export const warmUp = async (): Promise<"cuda" | "cpu"> => {
+    await getSession();
+    return activeProvider as "cuda" | "cpu";
+};
+
+// How images become tensors. "jimp" (the GUI default): pure-JS decode on
+// the main thread. "ffmpeg": JPEGs decode in parallel ffmpeg children
+// (ffmpegDecode.ts), anything else still through Jimp. Set by the headless
+// CLI from LSR_DETECT_DECODE.
+export type DecoderChoice = "jimp" | "ffmpeg";
+let decoder: DecoderChoice = "jimp";
+
+export const setDecoder = (choice: DecoderChoice): void => { decoder = choice; };
+
+// The ffmpeg path, or null to use Jimp: not enabled, not a JPEG, or ffmpeg
+// failed on it (logged; Jimp may still read it).
+const viaFfmpeg = async <T>(input: string, run: () => Promise<T | null>): Promise<T | null> => {
+    if (decoder !== "ffmpeg") return null;
+    try {
+        return await run();
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") throw error;
+        console.warn(`onnxDetector: ${(error as Error).message} for ${input}, decoding with Jimp`);
+        return null;
+    }
 };
 
 export const isAvailable = (): boolean => Boolean(modelPath && fs.existsSync(modelPath));
@@ -120,6 +204,19 @@ interface LetterboxContext extends LetterboxGeometry {
 // rather than read again here so it's guaranteed to match the tensor dims
 // detect() builds from the same call's value.
 const letterbox = async (input: string, size: number): Promise<LetterboxContext> => {
+    const fast = await viaFfmpeg(input, () => letterboxJpeg(input, size));
+    if (fast) {
+        const plane = size * size;
+        const chw = new Float32Array(3 * plane);
+        const { rgb } = fast;
+        for (let i = 0; i < plane; i++) {
+            chw[i] = rgb[i * 3] / 255;
+            chw[plane + i] = rgb[i * 3 + 1] / 255;
+            chw[plane * 2 + i] = rgb[i * 3 + 2] / 255;
+        }
+        return { chw, ...fast.geometry };
+    }
+
     const image = await readImage(input);
     const origWidth = image.bitmap.width;
     const origHeight = image.bitmap.height;
@@ -148,13 +245,21 @@ const letterbox = async (input: string, size: number): Promise<LetterboxContext>
 // model was exported for (224 for food.onnx - its Swin windows break on
 // anything else, see the .maloi "reshape" note at the top).
 const resizeNormalize = async (input: string, size: number): Promise<Float32Array> => {
-    const image = await readImage(input);
-    image.resize({ w: size, h: size, mode: ResizeStrategy.BICUBIC });
-
     const { mean, std } = normalization ?? IMAGENET;
-    const { data } = image.bitmap; // RGBA, size*size*4
     const plane = size * size;
     const chw = new Float32Array(3 * plane);
+
+    const rgb = await viaFfmpeg(input, () => stretchJpeg(input, size));
+    if (rgb) {
+        for (let i = 0; i < plane; i++) {
+            for (let c = 0; c < 3; c++) chw[plane * c + i] = (rgb[i * 3 + c] / 255 - mean[c]) / std[c];
+        }
+        return chw;
+    }
+
+    const image = await readImage(input);
+    image.resize({ w: size, h: size, mode: ResizeStrategy.BICUBIC });
+    const { data } = image.bitmap; // RGBA, size*size*4
     for (let i = 0; i < plane; i++) {
         for (let c = 0; c < 3; c++) {
             chw[plane * c + i] = (data[i * 4 + c] / 255 - mean[c]) / std[c];

@@ -15,6 +15,10 @@ try {
 } catch {
     resolved = null;
 }
+// Another build than the bundled one (e.g. a newer ffmpeg), mainly for the
+// headless CLI, which validates it up front (cli/runtimeSettings.ts).
+const override = (process.env.LSR_FFMPEG_PATH ?? "").trim();
+if (override) resolved = override;
 
 export const ffmpegPath = resolved;
 

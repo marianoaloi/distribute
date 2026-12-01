@@ -7,6 +7,7 @@ import * as inFlight from "../system/inFlight";
 import { pushCapped } from "../system/failedPaths";
 import { countMedia, inTransaction, itemRefsForMedia, listMediaPage, type PagedMediaRow } from "../mediaDb/mediaPages";
 import { forEachPage } from "../mediaDb/paging";
+import { parallelJobs } from "../system/concurrency";
 
 // Media per page of the detection pass.
 export const DETECT_PAGE_SIZE = 200;
@@ -88,8 +89,10 @@ export const processMediaToDetections = async (sink: DetectionSink, onnxDetector
     // awaited parts (file read, JPEG decode, letterbox, session.run
     // scheduling) overlap instead of queueing behind each other. The
     // native inference itself still runs one at a time on the main
-    // process thread - the win is in everything around it.
-    const DETECTION_CONCURRENCY = 20;
+    // process thread - the win is in everything around it. With the ffmpeg
+    // decode path (onnxDetector.setDecoder) the image decoding runs in
+    // parallel child processes, so keep at least two media in flight per job.
+    const DETECTION_CONCURRENCY = Math.max(20, parallelJobs(0) * 2);
 
     // The grid only ever displays one image per media (the thumbnail - the
     // end10s frame for a video/GIF, the image itself otherwise), so that's

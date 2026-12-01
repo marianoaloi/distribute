@@ -18,6 +18,8 @@ import * as inFlight from "../system/inFlight";
 import * as childProcs from "../system/childProcs";
 import { CLI_ONLY_STAGES, MAX_DUPLICATE_BUCKET, StageFailure } from "./stageRules";
 import type { FailedFiles, StageState } from "./stages";
+import { describeSettings, parseRuntimeSettings, type RuntimeSettings } from "./runtimeSettings";
+import { setParallelJobs } from "../system/concurrency";
 
 // Re-exported for existing importers (tests).
 export { ALL_FAILED_MIN_ITEMS, everyItemFailed, MAX_DUPLICATE_BUCKET } from "./stageRules";
@@ -49,6 +51,10 @@ export const stallTimeoutMs = (env: NodeJS.ProcessEnv): number => {
 // Called on every progress snapshot (see run); set up in main.
 let onActivity: () => void = () => undefined;
 
+// Folds index.db's WAL back into the file (mediaDb/bulkWriteMode.ts) - set
+// once run() switched it on, called on every exit path.
+let leaveDbBulkMode: () => void = () => undefined;
+
 // better-sqlite3 is compiled for Electron's ABI (package.json postinstall);
 // under a plain node it fails to load with NODE_MODULE_VERSION mismatch.
 const checkNativeRuntime = (): string | null => {
@@ -69,13 +75,21 @@ interface StageSummary { stage: CliStage; elapsedMs: number; note: string; faile
 // Failed files listed per stage in the end summary (all are in the log).
 const SUMMARY_FAILED_FILES = 20;
 
-const run = async (options: CliOptions, log: RunLog, shouldStop: () => boolean, errorCount: () => number, state: StageState): Promise<{ code: number; summaries: StageSummary[] }> => {
+const run = async (options: CliOptions, settings: RuntimeSettings, log: RunLog, shouldStop: () => boolean, errorCount: () => number, state: StageState): Promise<{ code: number; summaries: StageSummary[] }> => {
     const MediaStore = await import("../mediaDb/MediaStore");
     const onnxDetector = await import("../objectDetection/onnxDetector");
     const superPipeline = await import("../pipeline/superPipeline");
     const pipelineRun = await import("../pipeline/PipelineRun");
     const { readMaloi, applyMaloi } = await import("../objectDetection/maloi");
     MediaStore.ensureReady();
+    const bulkWrites = await import("../mediaDb/bulkWriteMode");
+    const journal = bulkWrites.enterBulkWriteMode();
+    leaveDbBulkMode = bulkWrites.leaveBulkWriteMode;
+    if (journal !== "wal") log.warn(`index.db cannot use WAL mode on this filesystem (journal_mode=${journal}): database writes stay slow`);
+    setParallelJobs(settings.jobs);
+    onnxDetector.setExecutionProvider(settings.provider);
+    onnxDetector.setDecoder(settings.decoder);
+    log.info(`settings: ${describeSettings(settings)}`);
     if (options.maloi) {
         try {
             applyMaloi(readMaloi(options.maloi), onnxDetector, MediaStore);
@@ -91,6 +105,17 @@ const run = async (options: CliOptions, log: RunLog, shouldStop: () => boolean, 
     if (options.stages.includes("detect")) {
         if (!detector.isAvailable()) { log.error(`ONNX model not found: ${detector.getModelPath()}`); return { code: EXIT_USAGE, summaries: [] }; }
         if (detector.getClassNames().length === 0) { log.error("the .maloi file lists no classes"); return { code: EXIT_USAGE, summaries: [] }; }
+        if (detector === onnxDetector) {
+            // Load the model now: the provider in use (or why the GPU
+            // can't be used) is known before any stage starts.
+            try {
+                const provider = await onnxDetector.warmUp();
+                log.info(`model loaded on the ${provider === "cuda" ? "GPU (CUDA)" : "CPU"}`);
+            } catch (error) {
+                log.error((error as Error).message);
+                return { code: EXIT_USAGE, summaries: [] };
+            }
+        }
     }
 
     const reporter = createReporter((line) => log.info(line));
@@ -147,6 +172,11 @@ const run = async (options: CliOptions, log: RunLog, shouldStop: () => boolean, 
 
 const finish = async (log: RunLog, code: number, beforeExit?: () => void): Promise<never> => {
     try {
+        leaveDbBulkMode();
+    } catch (error) {
+        log.warn(`could not fold index.db's WAL back into the file (the next run will): ${(error as Error).message}`);
+    }
+    try {
         const HashStore = await import("../compareImg/HashStore");
         HashStore.closeConnection();
     } catch { /* never opened */ }
@@ -167,6 +197,11 @@ export const main = async (argv: string[]): Promise<void> => {
         process.exit(EXIT_OK);
     }
     const options = parsed.options;
+    const runtime = parseRuntimeSettings(process.env);
+    if (!runtime.ok) {
+        process.stderr.write(`error: ${runtime.error}\n\n${USAGE}`);
+        process.exit(EXIT_USAGE);
+    }
 
     const runtimeError = checkNativeRuntime();
     if (runtimeError) {
@@ -194,6 +229,8 @@ export const main = async (argv: string[]): Promise<void> => {
         process,
         (signal) => {
             log.writeSync(`second ${signal}: exiting immediately (exit code ${EXIT_INTERRUPTED}); re-run the same command to continue`);
+            // Synchronous and between JS tasks, so no write is mid-flight.
+            try { leaveDbBulkMode(); } catch { /* the next run folds the WAL back */ }
             lock.release();
         },
     );
@@ -234,7 +271,7 @@ export const main = async (argv: string[]): Promise<void> => {
     let summaries: StageSummary[] = [];
     const state: StageState = { failedFiles: {}, extraResults: null, reportPaths: [] };
     try {
-        ({ code, summaries } = await run(options, log, stop.shouldStop, () => counters.errors, state));
+        ({ code, summaries } = await run(options, runtime.settings, log, stop.shouldStop, () => counters.errors, state));
     } catch (error) {
         log.error(`fatal: ${(error as Error).stack || (error as Error).message}`);
         code = EXIT_STAGE_FAILED;

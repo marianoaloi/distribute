@@ -4,11 +4,12 @@ import fs from "fs";
 import * as mime from "mime-types";
 import * as cache from "./thumbnails/cache";
 import { getPlaceholderPath } from "./thumbnails/providers/placeholder";
-import { hasAudio as videoHasAudio, extractFrames } from "./compareImg/videoFrames";
+import { extractFramesAndProbe } from "./compareImg/videoFrames";
 import * as MediaStore from "./mediaDb/MediaStore";
 import { backfillContentMd5 } from "./mediaDb/backfill";
 import { inTransaction } from "./mediaDb/mediaPages";
 import * as inFlight from "./system/inFlight";
+import { forEachConcurrent, parallelJobs } from "./system/concurrency";
 
 import type { MediaKind, MediaRow, StreamMediaItem } from "./types/domain";
 
@@ -145,15 +146,20 @@ const processPathsSlice = async (
     upsertAllSafe(ready);
     onReadyGo(ready);
 
-    const groupSize = 10;
+    // Videos of a group are probed/extracted in parallel when a job count is
+    // configured (the headless CLI's LSR_JOBS); the GUI keeps one at a time.
+    // Each ffmpeg run is still bounded by videoFrames' own limiter.
+    const concurrency = parallelJobs(1);
+    const groupSize = Math.max(10, concurrency * 2);
     for (let i = 0; i < pending.length; i += groupSize) {
         const group = pending.slice(i, i + groupSize);
-        for (const item of group) {
-            const frames = await inFlight.track(item.item, () => extractFrames(item.item));
+        await forEachConcurrent(group, concurrency, async (item) => {
+            // One probe gives the frame timestamps and the audio flag.
+            const { frames, hasAudio } = await inFlight.track(item.item, () => extractFramesAndProbe(item.item));
             item.fileName = frames.find((f) => f.position === "end10s")?.path || getPlaceholderPath();
-            item.hasAudio = await inFlight.track(item.item, () => videoHasAudio(item.item));
+            item.hasAudio = hasAudio;
             upsertMediaSafe(item);
-        }
+        });
         onReadyGo(group);
     }
 };

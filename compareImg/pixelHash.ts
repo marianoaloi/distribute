@@ -190,6 +190,7 @@ export const pixelHashFor = (input: string): Promise<PixelHash> => new Promise((
     childProcs.track(execFile(
         ffmpegPath,
         [
+            "-nostdin",
             "-loglevel", "error",
             "-i", input,
             "-vf", FILTER,

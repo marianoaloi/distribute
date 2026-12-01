@@ -21,9 +21,9 @@ export const TASK_MEMORY_ESTIMATE = {
     // 48x48, so the task costs a few MB in a short-lived child process and
     // no longer needs rationing at all.
     //
-    // One full ffmpeg child process per concurrent extraction (filter_complex
-    // pulling up to 4 frames at once), each with its own decode buffers and
-    // process overhead on top.
+    // One full ffmpeg child process per concurrent extraction (one seeked
+    // input, so one decoder, per frame - up to 4 at once), each with its own
+    // decode buffers and process overhead on top.
     ffmpegFrameExtraction: 200 * 1024 * 1024,
     // mediaIndexer's own per-item bookkeeping (DB rows, JS closures) around
     // whichever of the two above it's waiting on - much lighter than either,

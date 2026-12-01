@@ -5,6 +5,7 @@ import { extractFrames, FRAME_POSITIONS } from "./videoFrames";
 import { memoryAwareLimit, TASK_MEMORY_ESTIMATE } from "../system/resourceLimits";
 import * as inFlight from "../system/inFlight";
 import { pushCapped } from "../system/failedPaths";
+import { parallelJobs } from "../system/concurrency";
 
 // Shape accepted by indexImage/indexVideo/indexMediaBackground - built by
 // app.js's rebuildIndex handler from MediaStore rows before calling in here.
@@ -156,7 +157,8 @@ const indexVideo = async (mediaItem: IndexableMediaItem): Promise<IndexOutcome> 
 // mostly delegates its real memory cost downstream to extractFrames
 // (separately memory-gated; pixelHash costs a few MB in a short-lived
 // child process and needs no gating), but still holds its own slice of
-// state while waiting.
+// state while waiting. The GUI default; the headless CLI replaces it with its
+// job count (LSR_JOBS, see system/concurrency.ts).
 const ITEM_CONCURRENCY_CEILING = 6;
 
 // onProgress(processed, total), if given, fires after each media item (image,
@@ -205,7 +207,7 @@ export const indexMediaBackground = async (
     // Resolved live for this run rather than once at module load, so a
     // batch kicked off on a loaded machine starts throttled instead of
     // discovering the hard way (see videoFrames' timeouts).
-    const itemConcurrency = memoryAwareLimit(ITEM_CONCURRENCY_CEILING, TASK_MEMORY_ESTIMATE.indexingItem);
+    const itemConcurrency = memoryAwareLimit(parallelJobs(ITEM_CONCURRENCY_CEILING), TASK_MEMORY_ESTIMATE.indexingItem);
     const workerCount = Math.min(itemConcurrency, mediaItems.length);
     await Promise.all(Array.from({ length: workerCount }, runWorker));
     return stats;
