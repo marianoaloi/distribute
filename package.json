@@ -90,7 +90,7 @@
     "prestartele": "npm run build:electron",
     "startele": "nodemon -e js --watch electron-dist --exec electron . ",
     "start": "react-scripts start --no-browser  --source-map --base-href ",
-    "build": "react-scripts build",
+    "build": "react-scripts build && npm run build:electron",
     "buildMaloi": "react-scripts build --source-map --base-href ",
     "test": "react-scripts test",
     "preelectron": "npm run build:electron",
