@@ -115,8 +115,8 @@ max-width: 30%;
 `
 
 // Sits right under the header, spanning the modal's full width regardless of
-// the video's own width — a passive readout of playback position, not a
-// scrubber (pointer-events left alone; native video controls still seek).
+// the video's own width — shows the playback position and seeks the video
+// when clicked or dragged (modalZoom's seekVideo).
 export const VideoProgress = styled(Slider)`
     position: absolute;
     top: 40px;

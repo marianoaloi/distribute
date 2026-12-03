@@ -264,6 +264,17 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             setCurrentTime(event.currentTarget.currentTime)
         }
 
+        // VideoProgress is a scrubber: clicking or dragging it seeks live.
+        // Videos without a finite duration (some streamed webm) can't seek.
+        const seekable = isFinite(duration) && duration > 0
+        function seekVideo(_event: Event, value: number | number[]): void {
+            const video = videoRef.current
+            const seconds = value as number
+            if (!video || !seekable) return
+            video.currentTime = seconds
+            setCurrentTime(seconds)
+        }
+
         function formatTime(seconds: number): string {
             if (!isFinite(seconds) || seconds < 0) return "00:00"
             const totalSeconds = Math.floor(seconds)
@@ -402,7 +413,17 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                         <FoldersZoom mediaOnlyCopy={mediaWithPreview} handleExternalClose={handleExternalClose} />
                     </ZoomHeader>
                     {mediaWithPreview.mime.includes('video') &&
-                        <VideoProgress value={duration > 0 ? (currentTime / duration) * 100 : 0} />
+                        <VideoProgress
+                            aria-label="Video position"
+                            value={seekable ? Math.min(currentTime, duration) : 0}
+                            min={0}
+                            max={seekable ? duration : 1}
+                            step={0.1}
+                            disabled={!seekable}
+                            valueLabelDisplay="auto"
+                            valueLabelFormat={formatTime}
+                            onChange={seekVideo}
+                        />
                     }
                     {showFramesPanel &&
                         <FramesPanel>

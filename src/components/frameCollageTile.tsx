@@ -50,7 +50,7 @@ export const FrameCollageTile: React.FC<FrameCollageTileProps> = ({ media, frame
     }
 
     const mouseMoveOpen = (event: React.MouseEvent<HTMLDivElement, MouseEvent>) => {
-        if (event.ctrlKey)
+        if (event.shiftKey && !event.ctrlKey)
             openPreview()
     }
 
