@@ -1,10 +1,10 @@
 import { forwardRef, SyntheticEvent, useEffect, useImperativeHandle, useRef, useState } from "react"
 import { Media } from "../entity/Media"
 import { prettifySizeF } from "./media"
-import { ModalBox, MediaPresentation, VideoPresentation, ImgPresentation, ImgWrapper, MediaControllersCSS, FoldersZoom, MuteIcon, InfoBox, ZoomHeader, VideoProgress, FramesPanel, FrameTile, ZoomClassesResume } from "./modalZoom.styled"
+import { ModalBox, MediaPresentation, VideoPresentation, ImgPresentation, ImgWrapper, MediaControllersCSS, FoldersZoom, MuteIcon, InfoBox, ZoomHeader, VideoBar, VideoProgress, FramesPanel, FrameTile, ZoomClassesResume } from "./modalZoom.styled"
 import { IconButton, Slider, Modal } from "@mui/material"
 import { toMediaUrl } from "../lib/mediaUrl"
-import { ArrowBackIos, ArrowForwardIos, CleaningServices, Label, ContentCopy, Check, Image, CenterFocusStrong, FilterCenterFocus } from "@mui/icons-material"
+import { ArrowBackIos, ArrowForwardIos, CleaningServices, Label, ContentCopy, Check, Image, CenterFocusStrong, FilterCenterFocus, PlayArrow, Pause } from "@mui/icons-material"
 import { updateArrayItem, useDispatch, useSelector, selectDetections, selectMediaFrames, selectMediaFrameBoxes, GetMediaFrames } from "../lib/redux"
 import { configurationsSelector, setFitToScreen, setVideoPlaybackRate, setVideoVolume } from "../lib/redux/slices/configurations"
 import { DetectionBoxOutline, DetectionBoxLabel } from "./objectDetectionGrid.styled"
@@ -71,6 +71,8 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         const [volumeLevel, setVolumeLevel] = useState(0);
         const [currentTime, setCurrentTime] = useState(0);
         const [duration, setDuration] = useState(0);
+        // Follows the video's play/pause events, whatever started or stopped it.
+        const [playing, setPlaying] = useState(false);
         const [showDetections, setShowDetections] = useState(false);
         const toggleDetections = () => setShowDetections(v => !v)
         // Video/GIF detection runs on the 4 extracted frames (start10s, end10s,
@@ -148,6 +150,14 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             return () => window.removeEventListener('keydown', onKeyDown)
         }, [openModal, mediaWithPreview.mime])
 
+        // The play/pause button before VideoProgress and the grids' S key.
+        const togglePlay = (): void => {
+            const video = videoRef.current
+            if (!video) return
+            if (video.paused) video.play().catch(error => console.info("Video play failed", error))
+            else video.pause()
+        }
+
         const copyPathToClipboard = (): void => {
             navigator.clipboard.writeText(mediaWithPreview.path).then(() => {
                 setPathCopied(true)
@@ -171,13 +181,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                     togleVideoControls()
             },
             playPauseVideo() {
-                if (videoRef.current) {
-                    if (videoRef.current.paused) {
-                        videoRef.current.play()
-                    } else {
-                        videoRef.current.pause()
-                    }
-                }
+                togglePlay()
             },
             maxVolume() {
                 const videoInZoom: any = videoRef.current
@@ -247,6 +251,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             event.currentTarget.volume = config.videoVolume
             applyPlaybackRate(video, config.videoPlaybackRate)
             setDuration(video.duration)
+            setPlaying(!video.paused)
         }
 
         function saveVideoVolume(event: SyntheticEvent<HTMLVideoElement, Event>): void {
@@ -413,17 +418,23 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                         <FoldersZoom mediaOnlyCopy={mediaWithPreview} handleExternalClose={handleExternalClose} />
                     </ZoomHeader>
                     {mediaWithPreview.mime.includes('video') &&
-                        <VideoProgress
-                            aria-label="Video position"
-                            value={seekable ? Math.min(currentTime, duration) : 0}
-                            min={0}
-                            max={seekable ? duration : 1}
-                            step={0.1}
-                            disabled={!seekable}
-                            valueLabelDisplay="auto"
-                            valueLabelFormat={formatTime}
-                            onChange={seekVideo}
-                        />
+                        <VideoBar>
+                            <IconButton size="small" color="primary" onClick={togglePlay}
+                                title={playing ? "Pause the video (S)" : "Play the video (S)"}>
+                                {playing ? <Pause /> : <PlayArrow />}
+                            </IconButton>
+                            <VideoProgress
+                                aria-label="Video position"
+                                value={seekable ? Math.min(currentTime, duration) : 0}
+                                min={0}
+                                max={seekable ? duration : 1}
+                                step={0.1}
+                                disabled={!seekable}
+                                valueLabelDisplay="auto"
+                                valueLabelFormat={formatTime}
+                                onChange={seekVideo}
+                            />
+                        </VideoBar>
                     }
                     {showFramesPanel &&
                         <FramesPanel>
@@ -451,6 +462,8 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                                         onVolumeChange={saveVideoVolume}
                                         onRateChange={saveVideoPlaybackRate}
                                         onTimeUpdate={updateVideoTime}
+                                        onPlay={() => setPlaying(true)}
+                                        onPause={() => setPlaying(false)}
                                         style={{ transform: `scale(${videoZoom})`, transformOrigin: 'top left' }}
                                         autoPlay title={`${mediaWithPreview.path}\n${prettifySizeF(mediaWithPreview.size)}`} ></VideoPresentation>
                                     <InfoBox>

@@ -75,6 +75,15 @@ export const setFitToScreen = createAction(
     })
 )
 
+// The duplicates grid's frame highlight: the collage frames that made a
+// group stay opaque, the others are dimmed (frameCollageTile.tsx).
+export const setHighlightMatchedFrames = createAction(
+    'config/setHighlightMatchedFrames',
+    (highlightMatchedFrames: boolean) => ({
+        payload: highlightMatchedFrames
+    })
+)
+
 // The opened folder's saved settings (folderSettings.ts), already checked:
 // a field left out keeps its current value. Handled by the configuration,
 // duplicates and folders reducers.

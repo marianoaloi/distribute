@@ -24,6 +24,8 @@ import { getActiveRoot, hasActiveFolder, moveTargetFor, setActiveFolder, TMP_FOL
 import * as duplicateFinder from "./compareImg/duplicateFinder";
 import * as compareImgStore from "./compareImg/HashStore";
 import * as dbImport from "./compareImg/dbImport";
+import { matchedFramesForGroups } from "./compareImg/matchedFrames";
+import { parseMatchedFramesRequest } from "./compareImg/matchedFramesMath";
 import { hashFor } from "./thumbnails/cache";
 import * as onnxDetector from "./objectDetection/onnxDetector";
 import * as MediaStore from "./mediaDb/MediaStore";
@@ -707,6 +709,24 @@ ipcMain.on("getMediaFrames", (event: IpcMainEvent, data: { medias?: DetectMediaR
     } catch (error) {
         console.error("getMediaFrames failed", error);
         mainWindow!.webContents.send("mediaFramesFound", { items: [], error: (error as Error).message });
+    }
+});
+
+// The frames that made each duplicate group on the grid's page (frame
+// highlight - compareImg/matchedFrames.ts). Read-only. A newer request (page
+// or algorithm changed) stops the older one, which then sends nothing.
+let latestMatchedFramesRequest = 0;
+ipcMain.on("getMatchedFrames", async (event: IpcMainEvent, data: unknown) => {
+    const request = parseMatchedFramesRequest(data);
+    if (!request) return;
+    latestMatchedFramesRequest = request.requestId;
+    const { algorithm, requestId } = request;
+    try {
+        const items = await matchedFramesForGroups(algorithm, request.groups, () => latestMatchedFramesRequest !== requestId);
+        if (items) mainWindow!.webContents.send("matchedFramesFound", { algorithm, requestId, items });
+    } catch (error) {
+        console.error("getMatchedFrames failed", error);
+        mainWindow!.webContents.send("matchedFramesFound", { algorithm, requestId, items: {} });
     }
 });
 

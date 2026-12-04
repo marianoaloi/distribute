@@ -1,5 +1,5 @@
 import { Media } from "../../../../entity/Media";
-import { startIndexRebuild, startDatabaseExport, startDatabaseImport } from "./duplicates.reduce";
+import { startIndexRebuild, startDatabaseExport, startDatabaseImport, matchedFramesRequested, DuplicateAlgorithm } from "./duplicates.reduce";
 
 const isElectronApp = typeof window !== 'undefined' && !!window.electron;
 const ipcRender = isElectronApp ? window.electron.ipcRenderer : undefined;
@@ -129,6 +129,25 @@ export const GetMediaFrames = (medias: Media[]) => {
             ipcRender.send('getMediaFrames', {
                 medias: medias.map(m => ({ id: m.id, media: m.media }))
             });
+        }
+    }
+}
+
+// The frames that made each of these groups (full member ids, so a member the
+// media type filter hides still counts) - see app.ts's getMatchedFrames.
+// Read-only. Each request gets a new id; only the latest one's reply is kept.
+let matchedFramesRequestCounter = 0
+export const GetMatchedFrames = (algorithm: DuplicateAlgorithm, groups: string[][]) => {
+
+    if (!isElectronApp) {
+        return (dispatch: any) => { }
+    }
+
+    return (dispatch: any) => {
+        if (ipcRender) {
+            const requestId = ++matchedFramesRequestCounter
+            dispatch(matchedFramesRequested(requestId))
+            ipcRender.send('getMatchedFrames', { algorithm, groups, requestId });
         }
     }
 }

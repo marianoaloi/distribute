@@ -13,3 +13,4 @@ export const selectDbImportMatched = (state: ReduxState) => state.duplicates.dbI
 export const selectMediaFrames = (state: ReduxState) => state.duplicates.mediaFrames;
 
 export const selectMediaFrameBoxes = (state: ReduxState) => state.duplicates.mediaFrameBoxes;
+export const selectMatchedFrames = (state: ReduxState) => state.duplicates.matchedFrames;

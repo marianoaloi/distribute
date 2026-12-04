@@ -1,12 +1,13 @@
 import { KeyboardEvent, useEffect, useRef, useState } from "react"
 import { useDispatch } from "react-redux"
 import { IconButton, CircularProgress, LinearProgress } from "@mui/material"
-import { ImageSearch, RestartAlt, FolderOpen, FolderCopyTwoTone, VolumeOff, FileDownload, FileUpload, RadioButtonChecked, RadioButtonUnchecked } from "@mui/icons-material"
+import { ImageSearch, RestartAlt, FolderOpen, FolderCopyTwoTone, VolumeOff, FileDownload, FileUpload, RadioButtonChecked, RadioButtonUnchecked, Opacity } from "@mui/icons-material"
 import { Media } from "../entity/Media"
 import { selectDetectionClassNames, selectDetectionGroups, DuplicateAlgorithm, ExportDatabase, FindBlurFrameDuplicates, FindFrameDuplicates, FindIndexDuplicates, FindObjectDuplicates, GetDuplicateGroups, selectDuplicateAlgorithm, setDuplicateAlgorithm, GetMediaFrames, ImportDatabase, OpenDirectory, OpenDirectoryRecursive, RebuildIndex, indexRebuildFinished, selectDbExportError, selectDbExporting, selectDbImportError, selectDbImporting, selectDbImportMatched, selectDetections, selectDuplicateGroups, selectIndexRebuildError, selectIndexRebuilding, selectIndexRebuildProgress, selectMediaFrames, selectMedias, selectPipelineRunning, updateManyArrayItem, useSelector } from "../lib/redux"
 import { configurationsSelector } from "../lib/redux/slices/configurations"
 import { MediaIMG, isScrollToLastSeenKey, scrollToMedia } from "./media"
 import { FrameCollageTile } from "./frameCollageTile"
+import { useMatchedFramesHighlight } from "./matchedFramesHighlight"
 import ModalZoom from "./modalZoom"
 import { CounterImgIndex, DuplicateGroupCard, DuplicateGroupRow, DuplicatesList, DuplicatesResume, EmptyState, GroupBody, GroupClassesResume, GroupLabel, ImportedMediaWrap, RebuildIndexInfo } from "./duplicatesGrid.styled"
 import { Folders } from "./folder"
@@ -101,6 +102,7 @@ export const GridDuplicates = (() => {
     const pagedGroups = groups.slice(page * groupsPerPage, (page + 1) * groupsPerPage)
     const pagedMedias = pagedGroups.flat()
     const totalPages = totalPagesFor(groups.length, groupsPerPage)
+    const highlight = useMatchedFramesHighlight(algorithm, pagedGroups, groupIds)
     const groupIndexById = new Map(groups.flatMap((group, gi) => group.map(m => [m.id, gi] as const)))
     const pageOf = (mediaId: string): number | undefined => {
         const gi = groupIndexById.get(mediaId)
@@ -352,6 +354,12 @@ export const GridDuplicates = (() => {
                     title="Import another folder's exported database and find items duplicated across the two folders (requires this folder's index to exist)">
                     {dbImporting ? <CircularProgress size={20} /> : <FileUpload />}
                 </IconButton>
+                <IconButton onClick={highlight.toggle} color={highlight.enabled ? "primary" : "default"}
+                    title={highlight.enabled
+                        ? "Show every collage frame at full opacity"
+                        : "Highlight the frames that made each group (the other frames are dimmed) - spots groups made only by a black or logo screen"}>
+                    <Opacity />
+                </IconButton>
                 <IconButton onClick={selectAll} disabled={pagedGroups.length === 0} title="Select all items in the duplicate groups on this page"><RadioButtonChecked /></IconButton>
                 <IconButton onClick={unselectAll} disabled={pagedGroups.length === 0} title="Unselect all items in the duplicate groups on this page"><RadioButtonUnchecked /></IconButton>
                 <span>{groups.length} duplicate group{groups.length === 1 ? "" : "s"}</span>
@@ -413,6 +421,7 @@ export const GridDuplicates = (() => {
                                     const frames = mediaFrames[media.id]
                                     const tile = frames && frames.length > 0
                                         ? <FrameCollageTile key={media.id} media={media} frames={frames}
+                                            matchedPositions={highlight.matchedFrames?.[media.id]}
                                             lastClickedEvent={lastClickedEvent}
                                             shiftSelect={shiftSelect}
                                             shiftControlSelect={shiftControlSelect}

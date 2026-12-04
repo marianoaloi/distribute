@@ -15,7 +15,13 @@ type FrameCollageTileProps = {
     handleOpenPreview: any
     isLastSeen?: boolean
     isOpened?: boolean
+    // Frame highlight (duplicatesGrid's toggle): positions of the frames that
+    // made the group. The other frames are dimmed; undefined dims nothing.
+    matchedPositions?: string[]
 }
+
+// Frame files are named <hash>_<position>.jpg (videoFrames.ts's framePathFor).
+const positionOf = (frame: string): string => /_([^_]+)\.jpg$/.exec(frame)?.[1] ?? ''
 
 // Duplicates grid's thumbnail for a video/GIF whose 4 frames (start10s,
 // end10s, pct50, pct10 - compareImg/videoFrames.ts) are already extracted:
@@ -28,7 +34,8 @@ export const FrameCollageTile: React.FC<FrameCollageTileProps> = ({ media, frame
     shiftControlSelect,
     handleOpenPreview,
     isLastSeen,
-    isOpened }) => {
+    isOpened,
+    matchedPositions }) => {
 
     const dispatch = useDispatch();
     const config = useSelector(configurationsSelector)
@@ -61,7 +68,8 @@ export const FrameCollageTile: React.FC<FrameCollageTileProps> = ({ media, frame
     return <ThePhoto id={`media-${media.id}`} onMouseMove={mouseMoveOpen}>
         <CollageWrap size={config.pxzoom} onClick={(val) => changeCkecked(val)}
             title={`${media.path}\n${media.id} ${media.screenIndex}`}>
-            {frames.map((frame, idx) => <CollageFrame size={config.pxzoom} key={idx} src={toMediaUrl(frame)} draggable={false} />)}
+            {frames.map((frame, idx) => <CollageFrame size={config.pxzoom} key={idx} src={toMediaUrl(frame)} draggable={false}
+                dimmed={!!matchedPositions && !matchedPositions.includes(positionOf(frame))} />)}
         </CollageWrap>
         <CheckBoxSelect readOnly onClick={(val) => changeCkecked(val)} checked={media.checked} type="checkbox"></CheckBoxSelect>
         <PreviewMedia onClick={openPreview} isGif={media.mime.includes('gif')} isVideo={media.mime.includes('video')} hasSound={media.hasAudio}>

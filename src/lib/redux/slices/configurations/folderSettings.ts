@@ -16,6 +16,7 @@ export interface FolderSettings {
     videoPlaybackRate: number
     zoomToClasses: ZoomToClassesMode
     fitToScreen: boolean
+    highlightMatchedFrames: boolean
     classFilter: ClassFilter
     classPresence: ClassPresence
     duplicateAlgorithm: DuplicateAlgorithm
@@ -29,7 +30,7 @@ export interface FolderSettingsState {
     configuration: {
         pxzoom: number, postsPerPage: number, mediaType?: 'image' | 'video' | 'gif',
         videoVolume: number, videoPlaybackRate: number, zoomToClasses: ZoomToClassesMode,
-        fitToScreen: boolean, classFilter: ClassFilter, classPresence: ClassPresence,
+        fitToScreen: boolean, highlightMatchedFrames: boolean, classFilter: ClassFilter, classPresence: ClassPresence,
     }
     duplicates: { algorithm: DuplicateAlgorithm }
     folderWork: { folders: string[], splitMoveUncheckedFolder: string, splitMoveCheckedFolder: string }
@@ -47,6 +48,7 @@ export const selectFolderSettings = (state: FolderSettingsState): FolderSettings
         videoPlaybackRate: c.videoPlaybackRate,
         zoomToClasses: c.zoomToClasses,
         fitToScreen: c.fitToScreen,
+        highlightMatchedFrames: c.highlightMatchedFrames,
         classFilter: c.classFilter,
         classPresence: c.classPresence,
         duplicateAlgorithm: state.duplicates.algorithm,
@@ -101,6 +103,7 @@ export const sanitizeFolderSettings = (raw: unknown): Partial<FolderSettings> =>
     if (isNumberIn(raw.videoPlaybackRate, 0.0625, 16)) out.videoPlaybackRate = raw.videoPlaybackRate
     if (oneOf(raw.zoomToClasses, ZOOM_MODES)) out.zoomToClasses = raw.zoomToClasses
     if (typeof raw.fitToScreen === "boolean") out.fitToScreen = raw.fitToScreen
+    if (typeof raw.highlightMatchedFrames === "boolean") out.highlightMatchedFrames = raw.highlightMatchedFrames
     if (isClassFilter(raw.classFilter)) out.classFilter = raw.classFilter
     if (oneOf(raw.classPresence, PRESENCES)) out.classPresence = raw.classPresence
     if (oneOf(raw.duplicateAlgorithm, ALGORITHMS)) out.duplicateAlgorithm = raw.duplicateAlgorithm

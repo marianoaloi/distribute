@@ -7,7 +7,7 @@ import { ConfigReduce } from "./reducer"
 import { FolderReduce } from "../folders/reducer"
 import duplicatesReducer, { setDuplicateAlgorithm } from "../duplicates/duplicates.reduce"
 import { addFolder } from "../folders/thunks"
-import { applyFolderSettings, setClassFilter, setFitToScreen, setPage, setScrollPosition, setVideoVolume, zoomIn } from "./thunks"
+import { applyFolderSettings, setClassFilter, setFitToScreen, setHighlightMatchedFrames, setPage, setScrollPosition, setVideoVolume, zoomIn } from "./thunks"
 import { createFolderSettingsMiddleware, FolderSettings, sanitizeFolderSettings, selectFolderSettings } from "./folderSettings"
 
 jest.mock("../media/media.reduce", () => ({
@@ -43,11 +43,12 @@ describe("what is sent to the main process", () => {
         store.dispatch(setClassFilter(filter))
         store.dispatch(setDuplicateAlgorithm("frames"))
         store.dispatch(setFitToScreen(false))
-        expect(send).toHaveBeenCalledTimes(5)
-        expect(send.mock.calls[4][0]).toEqual(selectFolderSettings(store.getState() as any))
-        expect(send.mock.calls[4][0]).toMatchObject({ videoVolume: 0.4, pxzoom: 250, classFilter: filter, duplicateAlgorithm: "frames", fitToScreen: false })
-        expect(send.mock.calls[4][0]).not.toHaveProperty("scrollPosition")
-        expect(send.mock.calls[4][0]).not.toHaveProperty("page")
+        store.dispatch(setHighlightMatchedFrames(true))
+        expect(send).toHaveBeenCalledTimes(6)
+        expect(send.mock.calls[5][0]).toEqual(selectFolderSettings(store.getState() as any))
+        expect(send.mock.calls[5][0]).toMatchObject({ videoVolume: 0.4, pxzoom: 250, classFilter: filter, duplicateAlgorithm: "frames", fitToScreen: false, highlightMatchedFrames: true })
+        expect(send.mock.calls[5][0]).not.toHaveProperty("scrollPosition")
+        expect(send.mock.calls[5][0]).not.toHaveProperty("page")
     })
 
     it("sends nothing when a setting is set to the value it already has", () => {
@@ -74,7 +75,7 @@ describe("applying the loaded settings", () => {
         store.dispatch(setScrollPosition(800))
         const saved: FolderSettings = {
             version: 1, pxzoom: 350, postsPerPage: 120, mediaType: "video", videoVolume: 0.3, videoPlaybackRate: 2,
-            zoomToClasses: "focus", fitToScreen: false, classFilter: filter, classPresence: "with",
+            zoomToClasses: "focus", fitToScreen: false, highlightMatchedFrames: true, classFilter: filter, classPresence: "with",
             duplicateAlgorithm: "blurFrames", folders: ["Keep", "Trash"], splitMoveUncheckedFolder: "Trash", splitMoveCheckedFolder: "Keep",
         }
         store.dispatch(applyFolderSettings(sanitizeFolderSettings(JSON.parse(JSON.stringify(saved)))))
@@ -108,7 +109,7 @@ describe("sanitizeFolderSettings", () => {
     it("drops invalid fields and keeps the valid ones", () => {
         expect(sanitizeFolderSettings({
             pxzoom: "big", postsPerPage: 2.5, mediaType: "audio", videoVolume: 0, videoPlaybackRate: 99,
-            zoomToClasses: "some", fitToScreen: "yes", classPresence: "maybe", duplicateAlgorithm: "md5",
+            zoomToClasses: "some", fitToScreen: "yes", highlightMatchedFrames: 1, classPresence: "maybe", duplicateAlgorithm: "md5",
             folders: ["A", ""], splitMoveUncheckedFolder: 3, splitMoveCheckedFolder: "A",
             classFilter: [[{ className: "cat", negate: false, score: 500 }]],
         })).toEqual({ splitMoveCheckedFolder: "A" })

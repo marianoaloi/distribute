@@ -1,5 +1,5 @@
 import { createReducer } from "@reduxjs/toolkit"
-import { applyFolderSettings, mediaLoadComplete, mediaLoadStart, setClassFilter, setFitToScreen, setClassPresence, setMediaType, setPage, setPostsPerPage, setScrollPosition, setVideoPlaybackRate, setVideoVolume, setZoomToClasses, ZoomToClassesMode, zoomIn, zoomOut } from "./thunks"
+import { applyFolderSettings, mediaLoadComplete, mediaLoadStart, setClassFilter, setFitToScreen, setHighlightMatchedFrames, setClassPresence, setMediaType, setPage, setPostsPerPage, setScrollPosition, setVideoPlaybackRate, setVideoVolume, setZoomToClasses, ZoomToClassesMode, zoomIn, zoomOut } from "./thunks"
 import { populateArray } from "../media/media.reduce"
 import { loadPersistedConfig } from "./persistConfig"
 import { ClassFilter, ClassPresence } from "../../../../entity/FilterMedia"
@@ -16,6 +16,7 @@ interface Config {
     videoPlaybackRate: number
     zoomToClasses: ZoomToClassesMode
     fitToScreen: boolean
+    highlightMatchedFrames: boolean
     classFilter: ClassFilter
     classPresence: ClassPresence
 }
@@ -30,6 +31,7 @@ const initialState: Config = {
     videoPlaybackRate: 1,
     zoomToClasses: 'off',
     fitToScreen: true,
+    highlightMatchedFrames: false,
     classFilter: [],
     classPresence: '',
     ...loadPersistedConfig(),
@@ -76,6 +78,10 @@ export const ConfigReduce = createReducer(initialState, (build) => {
         ...state,
         fitToScreen: action.payload
     }))
+    build.addCase(setHighlightMatchedFrames, (state, action) => ({
+        ...state,
+        highlightMatchedFrames: action.payload
+    }))
     // Only the fields the folder had saved; page and scroll are left alone.
     build.addCase(applyFolderSettings, (state, action) => {
         const s = action.payload
@@ -88,6 +94,7 @@ export const ConfigReduce = createReducer(initialState, (build) => {
             ...(s.videoPlaybackRate !== undefined && { videoPlaybackRate: s.videoPlaybackRate }),
             ...(s.zoomToClasses !== undefined && { zoomToClasses: s.zoomToClasses }),
             ...(s.fitToScreen !== undefined && { fitToScreen: s.fitToScreen }),
+            ...(s.highlightMatchedFrames !== undefined && { highlightMatchedFrames: s.highlightMatchedFrames }),
             ...(s.classFilter !== undefined && { classFilter: s.classFilter }),
             ...(s.classPresence !== undefined && { classPresence: s.classPresence }),
         }

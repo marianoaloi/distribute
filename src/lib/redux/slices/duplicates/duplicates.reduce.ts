@@ -36,6 +36,17 @@ interface DuplicatesState {
     // Detection boxes of each extracted frame, keyed by mediaId then frame
     // position (start10s/end10s/pct50/pct10), for the zoom modal's frames panel.
     mediaFrameBoxes: Record<string, Record<string, DetectionBox[]>>
+    // Frame highlight (frameCollageTile): positions of the frames that made
+    // each media join its group, for the groups on the page - keyed by
+    // mediaId, only from the latest request for the current algorithm.
+    matchedFrames: Record<string, string[]>
+    matchedFramesRequestId: number
+}
+
+export interface MatchedFramesReply {
+    algorithm: DuplicateAlgorithm
+    requestId: number
+    items: Record<string, string[]>
 }
 
 const initialState: DuplicatesState = {
@@ -52,20 +63,34 @@ const initialState: DuplicatesState = {
     dbImportMatched: null,
     mediaFrames: {},
     mediaFrameBoxes: {},
+    matchedFrames: {},
+    matchedFramesRequestId: 0,
 }
 
 const duplicatesSlice = createSlice({
     name: "duplicates",
     initialState,
     reducers: {
+        // Another algorithm or new groups: the matched frames no longer apply.
         setDuplicateAlgorithm: (state, action: PayloadAction<DuplicateAlgorithm>) => ({
             ...state,
-            algorithm: action.payload
+            algorithm: action.payload,
+            matchedFrames: action.payload === state.algorithm ? state.matchedFrames : {},
         }),
         setDuplicateGroups: (state, action) => ({
             ...state,
-            groups: action.payload
+            groups: action.payload,
+            matchedFrames: {},
         }),
+        matchedFramesRequested: (state, action: PayloadAction<number>) => ({
+            ...state,
+            matchedFramesRequestId: action.payload,
+        }),
+        // An older request's reply (page or algorithm changed since) is dropped.
+        setMatchedFrames: (state, action: PayloadAction<MatchedFramesReply>) =>
+            action.payload.requestId === state.matchedFramesRequestId && action.payload.algorithm === state.algorithm
+                ? { ...state, matchedFrames: action.payload.items }
+                : state,
         clearDuplicateGroups: (state) => ({
             ...state,
             groups: []
@@ -130,10 +155,13 @@ const duplicatesSlice = createSlice({
     extraReducers: (builder) => {
         // The opened folder's saved duplicate algorithm.
         builder.addCase(applyFolderSettings, (state, action) => {
-            if (action.payload.duplicateAlgorithm !== undefined) state.algorithm = action.payload.duplicateAlgorithm
+            const algorithm = action.payload.duplicateAlgorithm
+            if (algorithm === undefined || algorithm === state.algorithm) return
+            state.algorithm = algorithm
+            state.matchedFrames = {}
         })
     },
 })
 
-export const { setDuplicateAlgorithm, setDuplicateGroups, clearDuplicateGroups, startIndexRebuild, setIndexRebuildProgress, indexRebuildFinished, startDatabaseExport, databaseExportFinished, startDatabaseImport, databaseImportFinished, setMediaFrames } = duplicatesSlice.actions;
+export const { setDuplicateAlgorithm, setDuplicateGroups, clearDuplicateGroups, startIndexRebuild, setIndexRebuildProgress, indexRebuildFinished, startDatabaseExport, databaseExportFinished, startDatabaseImport, databaseImportFinished, setMediaFrames, matchedFramesRequested, setMatchedFrames } = duplicatesSlice.actions;
 export default duplicatesSlice.reducer;

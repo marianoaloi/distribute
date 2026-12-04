@@ -78,10 +78,29 @@ export interface ComparableRow {
     baseMd5: string | null;
 }
 
+// The pixel rule for two frames of the same coarse bucket: equal contentMd5,
+// else equal baseMd5, else a mean pixel difference within MEAN_DIFF_THRESHOLD.
+// Shared by the scan (compareBucket) and matchedFramesMath.ts, which shows
+// which frames made a group, so the two cannot disagree.
+export const framesMatch = (a: Omit<ComparableRow, "mediaId">, b: Omit<ComparableRow, "mediaId">): boolean =>
+    (!!a.contentMd5 && a.contentMd5 === b.contentMd5)
+    || (!!a.baseMd5 && a.baseMd5 === b.baseMd5)
+    || meanAbsDiff(a.baseGrey, b.baseGrey) <= MEAN_DIFF_THRESHOLD;
+
+// Blur frames algorithm (HashStore.mediaIdPairsBySharedBlurFrames): how far
+// apart (seconds) two frames at the same position may sit, how far apart two
+// media lengths may be, and how many frames must match for the pair to count.
+export const BLUR_FRAME_SECOND_TOLERANCE = 0.1;
+export const BLUR_LENGTH_TOLERANCE = 0.2;
+export const BLUR_MIN_SAME_FRAMES = 2;
+
+// Objects algorithm (HashStore.mediaIdGroupsBySharedBox): IoU for two boxes
+// of the same class to count as the same object.
+export const OBJECT_IOU_MIN = 0.6;
+
 // The fine comparison inside one coarse bucket: every pair of frames of
-// different media matches on equal contentMd5, else equal baseMd5, else a
-// mean pixel difference within MEAN_DIFF_THRESHOLD. onRow fires once per row
-// once its comparisons are done (progress). shouldStop is polled every
+// different media that framesMatch. onRow fires once per row once its
+// comparisons are done (progress). shouldStop is polled every
 // STOP_POLL_ROWS rows (a big bucket is k^2 work); returns false if it
 // stopped before finishing the bucket.
 export const STOP_POLL_ROWS = 256;
@@ -93,13 +112,7 @@ export const compareBucket = (bucket: readonly ComparableRow[], markMatch: (a: s
         for (let j = i + 1; j < bucket.length; j++) {
             const b = bucket[j];
             if (a.mediaId === b.mediaId) continue;
-            if (a.contentMd5 && b.contentMd5 && a.contentMd5 === b.contentMd5) {
-                markMatch(a.mediaId, b.mediaId);
-            } else if (a.baseMd5 && b.baseMd5 && a.baseMd5 === b.baseMd5) {
-                markMatch(a.mediaId, b.mediaId);
-            } else if (meanAbsDiff(a.baseGrey, b.baseGrey) <= MEAN_DIFF_THRESHOLD) {
-                markMatch(a.mediaId, b.mediaId);
-            }
+            if (framesMatch(a, b)) markMatch(a.mediaId, b.mediaId);
         }
         onRow?.();
     }

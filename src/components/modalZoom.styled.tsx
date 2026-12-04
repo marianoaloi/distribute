@@ -115,15 +115,31 @@ max-width: 30%;
 `
 
 // Sits right under the header, spanning the modal's full width regardless of
-// the video's own width — shows the playback position and seeks the video
-// when clicked or dragged (modalZoom's seekVideo).
-export const VideoProgress = styled(Slider)`
+// the video's own width: the play/pause button, then VideoProgress.
+export const VideoBar = styled.div`
     position: absolute;
     top: 40px;
     left: 0;
     width: 100%;
-    height: 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px 0 4px;
+    box-sizing: border-box;
     z-index: 3;
+
+    /* Readable over a dark video frame. */
+    .MuiIconButton-root {
+        background: rgba(255, 255, 255, 0.85);
+        &:hover { background: #fff; }
+    }
+`
+
+// Shows the playback position and seeks the video when clicked or dragged
+// (modalZoom's seekVideo).
+export const VideoProgress = styled(Slider)`
+    flex: 1;
+    height: 4px;
 `
 
 export const ZoomHeader = styled.div`
