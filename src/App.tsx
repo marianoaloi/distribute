@@ -10,6 +10,7 @@ import { GridDetections } from './components/objectDetectionGrid';
 import { PipelineStatus } from './components/pipelineStatus';
 import { RemoteGetFiles } from './components/remoteGetFiles';
 import { BackgroundProcessing, SUPER_BACKGROUND_KIND } from './components/backgroundProcessing';
+import { KeyBindingsHelp } from './components/keyBindingsHelp';
 
 function App() {
 
@@ -128,10 +129,11 @@ function App() {
     };
   }, [dispatch])
 
-  if (backgroundRun) return <div className="App"><BackgroundProcessing /></div>;
+  // F1's key binding help, on every screen.
+  if (backgroundRun) return <div className="App"><BackgroundProcessing /><KeyBindingsHelp /></div>;
 
   // The Remote screen takes the whole window; it is left only when its flow ends.
-  if (remoteScreen !== 'closed') return <div className="App"><RemoteGetFiles /></div>;
+  if (remoteScreen !== 'closed') return <div className="App"><RemoteGetFiles /><KeyBindingsHelp /></div>;
 
   return (
     <div className="App" >
@@ -156,6 +158,7 @@ function App() {
       {view === 'grid' ? <GridIMGs /> : view === 'duplicates' ? <GridDuplicates /> : <GridDetections />}
 
       <PipelineStatus />
+      <KeyBindingsHelp />
 
       {draggingFolder && <div className="App-dropOverlay">Drop a folder to load it recursively</div>}
     </div>
