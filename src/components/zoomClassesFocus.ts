@@ -3,6 +3,7 @@ import { DetectionBox } from "../lib/redux/slices/detections/detections.reduce"
 import { useDispatch, useSelector } from "../lib/redux"
 import { configurationsSelector, setZoomToClasses, ZoomToClassesMode } from "../lib/redux/slices/configurations"
 import { useFocusClassNames } from "./classFilter"
+import { isTypingTarget } from "./zoomKeys"
 
 // Zoom modal's "zoom to classes" mode: instead of the whole picture, show
 // only the rectangle spanned by the media's detected boxes - the topmost and
@@ -102,8 +103,7 @@ export const useClassesFocus = (open: boolean, boxes: DetectionBox[], src: strin
             const pressed: Exclude<ZoomToClassesMode, 'off'> | undefined =
                 ev.key === 'w' || ev.key === 'W' ? 'all' : ev.key === 'e' || ev.key === 'E' ? 'focus' : undefined
             if (!pressed || ev.repeat || ev.ctrlKey || ev.altKey || ev.metaKey) return
-            const target = ev.target as HTMLElement | null
-            if (target?.closest?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]')) return
+            if (isTypingTarget(ev.target)) return
             dispatch(setZoomToClasses(nextZoomMode(mode, pressed)))
         }
         window.addEventListener('keydown', onKeyDown)

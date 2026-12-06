@@ -11,6 +11,7 @@ import { DetectionBoxOutline, DetectionBoxLabel } from "./objectDetectionGrid.st
 import { classCounts, useClassResumeMark } from "./classFilter"
 import { useClassesFocus } from "./zoomClassesFocus"
 import { imageStyles } from "./imageFit"
+import { isTypingTarget, keepArrowsForPaging } from "./zoomKeys"
 
 interface ModalZoomMethods {
     chamgeImageClass: () => void,
@@ -47,6 +48,9 @@ const nextVolumeLevel = (volume: number, direction: 1 | -1): number => {
         ? VOLUME_LEVELS.find(level => level > volume + eps) ?? VOLUME_LEVELS[VOLUME_LEVELS.length - 1]
         : VOLUME_LEVELS.filter(level => level < volume - eps).pop() ?? VOLUME_LEVELS[0]
 }
+
+// Key 5's fast speed, switched with normal speed.
+const FAST_PLAYBACK_RATE = 10
 
 // defaultPlaybackRate too: loading the next video into the same <video>
 // resets playbackRate to it.
@@ -127,18 +131,18 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         // ev.key, told apart by ev.code) and Ctrl+'+' / Ctrl+'-' are left alone -
         // those are the grid thumbnail zoom menu accelerators (app.ts) - and so
         // is typing in a text field (e.g. FoldersZoom's new-folder name).
-        // 5 plays the video at 10x speed and 1 back at normal speed (main row
-        // or numpad), kept for the next video like the volume (saveVideoPlaybackRate).
-        // The grids' own "1" (toggle the video controls) still runs.
+        // 5 (main row or numpad) switches the video between normal speed and
+        // 10x - any other speed (the native controls' menu) goes to 10x - and a
+        // held 5 switches once. Kept for the next video like the volume
+        // (saveVideoPlaybackRate). "1" is the grids' own: toggle the video controls.
         useEffect(() => {
             if (!openModal || !mediaWithPreview.mime.includes('video')) return
             const onKeyDown = (ev: KeyboardEvent) => {
                 if (ev.ctrlKey || ev.altKey || ev.metaKey) return
-                const target = ev.target as HTMLElement | null
-                if (target?.closest?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]')) return
-                const playbackRate = ev.key === '5' ? 10 : ev.key === '1' ? 1 : undefined
-                if (playbackRate !== undefined) {
-                    if (videoRef.current) applyPlaybackRate(videoRef.current, playbackRate)
+                if (isTypingTarget(ev.target)) return
+                if (ev.key === '5') {
+                    const video = videoRef.current
+                    if (video && !ev.repeat) applyPlaybackRate(video, video.playbackRate === FAST_PLAYBACK_RATE ? 1 : FAST_PLAYBACK_RATE)
                     return
                 }
                 if (ev.key !== '+' && ev.key !== '-') return
@@ -260,7 +264,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             dispatch(setVideoVolume(volume))
         }
 
-        // Keys 5 / 1 and the native controls' speed menu alike.
+        // Key 5 and the native controls' speed menu alike.
         function saveVideoPlaybackRate(event: SyntheticEvent<HTMLVideoElement, Event>): void {
             dispatch(setVideoPlaybackRate(event.currentTarget.playbackRate))
         }
@@ -394,7 +398,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                 onMouseMove={(ev: any) => dragControlVideo(ev)}
             >
 
-                <ModalBox >
+                <ModalBox onKeyDownCapture={keepArrowsForPaging}>
                     <ZoomHeader>
                         {onPrev && <IconButton onClick={onPrev}><ArrowBackIos /></IconButton>}
                         {onNext && <IconButton onClick={onNext}><ArrowForwardIos /></IconButton>}

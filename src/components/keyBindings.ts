@@ -53,14 +53,14 @@ export const KEY_BINDING_SECTIONS: KeyBindingSection[] = [
     {
         title: "Zoom window",
         bindings: [
-            { chords: [["←"], ["→"]], action: "Previous / next media" },
+            { chords: [["←"], ["→"]], action: "Previous / next media, even while the position bar or another slider has the focus" },
             { chords: [["Esc"]], action: "Close the zoom window" },
             { chords: [["Double-click"]], action: "Check or uncheck the media and close the zoom window" },
             { chords: [["Ctrl", "Wheel"]], action: "Zoom the media in or out" },
             { chords: [["W"]], action: "Show only the area of all the detected objects - press again to turn off (images and GIFs)" },
             { chords: [["E"]], action: "Show only the area of the focus classes' objects - press again to turn off (images and GIFs)" },
+            { chords: [["'"]], action: "Image: fit into the screen or show at real size" },
             { chords: [["1"]], action: "Image: fit into the screen or show at real size (Image grid)" },
-            { chords: [["'"]], action: "Image: fit into the screen or show at real size (Duplicates)" },
         ],
     },
     {
@@ -68,8 +68,8 @@ export const KEY_BINDING_SECTIONS: KeyBindingSection[] = [
         bindings: [
             { chords: [["S"]], action: "Play or pause (same as the button before the position bar)" },
             { chords: [["F"]], action: "Full screen" },
-            { chords: [["1"]], action: "Show or hide the video's own controls, and play at normal speed" },
-            { chords: [["5"]], action: "Play at 10x speed" },
+            { chords: [["1"]], action: "Show or hide the video's own controls" },
+            { chords: [["5"]], action: "Switch between normal speed and 10x (any other speed goes to 10x)" },
             { chords: [["+"], ["-"]], action: "Volume up / down one step (main keyboard row, not the numpad)" },
             { chords: [["Shift", "Wheel"]], action: "Volume up / down one step" },
             { chords: [["V"]], action: "Volume to 100%" },

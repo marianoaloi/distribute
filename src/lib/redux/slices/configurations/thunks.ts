@@ -45,7 +45,7 @@ export const setVideoVolume = createAction(
     })
 )
 
-// Same as setVideoVolume, for the playback speed (keys 5 / 1 in the zoom modal).
+// Same as setVideoVolume, for the playback speed (key 5 in the zoom modal).
 export const setVideoPlaybackRate = createAction(
     'config/setVideoPlaybackRate',
     (playbackRate: number) => ({
