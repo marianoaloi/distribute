@@ -1,6 +1,6 @@
 {
   "name": "distribute",
-  "version": "5.0.68",
+  "version": "5.0.71",
   "private": true,
   "main": "electron-dist/app.js",
   "homepage": "./",

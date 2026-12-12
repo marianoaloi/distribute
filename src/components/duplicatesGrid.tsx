@@ -9,7 +9,7 @@ import { MediaIMG, isScrollToLastSeenKey, scrollToMedia } from "./media"
 import { FrameCollageTile } from "./frameCollageTile"
 import { useMatchedFramesHighlight } from "./matchedFramesHighlight"
 import ModalZoom from "./modalZoom"
-import { CounterImgIndex, DuplicateGroupCard, DuplicateGroupRow, DuplicatesList, DuplicatesResume, EmptyState, GroupBody, GroupClassesResume, GroupLabel, ImportedMediaWrap, RebuildIndexInfo } from "./duplicatesGrid.styled"
+import { CounterImgIndex, DuplicateGroupCard, DuplicateGroupRow, DuplicatesList, DuplicatesResume, EmptyState, GroupBody, GroupClassesResume, GroupHeader, GroupLabel, ImportedMediaWrap, RebuildIndexInfo } from "./duplicatesGrid.styled"
 import { Folders } from "./folder"
 import { MediaTypeFilter, matchesMediaType } from "./mediaTypeFilter"
 import { ClassFilter, classCounts, useClassResumeMark, groupResolver, hasClass, matchesClassFilter, matchesClassPresence, normalizeClassFilter } from "./classFilter"
@@ -210,9 +210,10 @@ export const GridDuplicates = (() => {
     }
 
     // Select-all skips imported fake items — they can never be moved, so a
-    // check mark on them would only be noise. Unselect clears the whole page.
-    const selectAll = () => processChoice(pagedMedias.filter(m => !m.imported), true)
-    const unselectAll = () => processChoice(pagedMedias, false)
+    // check mark on them would only be noise. The toolbar passes the whole
+    // page, each group header passes only its own group.
+    const selectAll = (target: Media[]) => processChoice(target.filter(m => !m.imported), true)
+    const unselectAll = (target: Media[]) => processChoice(target, false)
 
     // Within each group: checks every item for removal except one survivor,
     // chosen by type/audio priority — a video is always preferred over a gif
@@ -360,8 +361,8 @@ export const GridDuplicates = (() => {
                         : "Highlight the frames that made each group (the other frames are dimmed) - spots groups made only by a black or logo screen"}>
                     <Opacity />
                 </IconButton>
-                <IconButton onClick={selectAll} disabled={pagedGroups.length === 0} title="Select all items in the duplicate groups on this page"><RadioButtonChecked /></IconButton>
-                <IconButton onClick={unselectAll} disabled={pagedGroups.length === 0} title="Unselect all items in the duplicate groups on this page"><RadioButtonUnchecked /></IconButton>
+                <IconButton onClick={() => selectAll(pagedMedias)} disabled={pagedGroups.length === 0} title="Select all items in the duplicate groups on this page"><RadioButtonChecked /></IconButton>
+                <IconButton onClick={() => unselectAll(pagedMedias)} disabled={pagedGroups.length === 0} title="Unselect all items in the duplicate groups on this page"><RadioButtonUnchecked /></IconButton>
                 <span>{groups.length} duplicate group{groups.length === 1 ? "" : "s"}</span>
                 <Pagination page={page} setPage={setPage}
                     perPage={groupsPerPage} setPerPage={setGroupsPerPage} total={groups.length}
@@ -407,7 +408,11 @@ export const GridDuplicates = (() => {
                         const groupClasses = classCounts(group, detections)
                         return (
                         <DuplicateGroupCard key={group[0].id}>
-                            <GroupLabel>Group {page * groupsPerPage + idx + 1} — {group.length} {ALGORITHM_GROUP_LABELS[algorithm]}{group.some(m => m.imported) ? ` (${group.filter(m => m.imported).length} from other folder)` : ""}</GroupLabel>
+                            <GroupHeader>
+                                <GroupLabel>Group {page * groupsPerPage + idx + 1} — {group.length} {ALGORITHM_GROUP_LABELS[algorithm]}{group.some(m => m.imported) ? ` (${group.filter(m => m.imported).length} from other folder)` : ""}</GroupLabel>
+                                <IconButton size="small" onClick={() => selectAll(group)} disabled={group.every(m => m.imported)} title="Select all items in this group"><RadioButtonChecked fontSize="small" /></IconButton>
+                                <IconButton size="small" onClick={() => unselectAll(group)} title="Unselect all items in this group"><RadioButtonUnchecked fontSize="small" /></IconButton>
+                            </GroupHeader>
                             <GroupBody>
                             {groupClasses.length > 0
                                 ? <GroupClassesResume title="Classes in this group — item count per class">

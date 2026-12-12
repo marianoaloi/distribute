@@ -62,6 +62,17 @@ export const DuplicateGroupRow = styled.div`
     gap: 8px;
 `
 
+// Group title + its own select all / none buttons.
+export const GroupHeader = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 4px;
+
+    .MuiIconButton-root { color: rgba(255, 255, 255, 0.7); }
+    .MuiIconButton-root:hover { color: #fff; background-color: rgba(255, 255, 255, 0.08); }
+    .MuiIconButton-root.Mui-disabled { color: rgba(255, 255, 255, 0.3); }
+`
+
 export const GroupLabel = styled(Typography)`
     color: rgba(255, 255, 255, 0.6);
     font-size: 13px;
