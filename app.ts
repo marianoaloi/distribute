@@ -38,6 +38,7 @@ import * as undoStack from "./undo/UndoStack";
 import * as sortMediaByKind from "./organize/sortMediaByKind";
 import { framePathFor, frameSetForMedia } from "./compareImg/videoFrames";
 import type { DetectionBox, DetectMediaRef, DetectObjectsPayload, StreamMediaItem } from "./types/domain";
+import type { RemoteSource } from "./types/remote";
 import { registerRemoteIpc } from "./remote/ipc";
 import type { RemoteIpcHandle } from "./remote/ipc";
 import { createRunner } from "./remote/runner";
@@ -127,13 +128,15 @@ const menuTemplate = (): MenuItemConstructorOptions[] => [
     },
     {
         label: 'Remote',
-        submenu: [
-            {
-                label: 'Get Files by Algorithm',
-                enabled: !pipelineRun.isRunning() && !remoteBusy(),
-                click: () => { mainWindow?.webContents.send("remoteOpenScreen"); },
-            },
-        ]
+        submenu: ([
+            ['Get Files by Algorithm', 'algorithm'],
+            ['Download Files by List', 'list'],
+            ['Download Sample by Query', 'sample'],
+        ] as Array<[string, RemoteSource]>).map(([label, source]) => ({
+            label,
+            enabled: !pipelineRun.isRunning() && !remoteBusy(),
+            click: () => { mainWindow?.webContents.send("remoteOpenScreen", { source }); },
+        })),
     },
     {
         label: 'Work',
@@ -222,9 +225,10 @@ const sendFolderSettings = (): void => {
     if (settings && mainWindow) mainWindow.webContents.send("folderSettingsLoaded", settings);
 };
 
-// The Remote Duplication Resolver (remote/): a run copies, verifies and then
-// removes originals on a server, so it must not overlap a pipeline run, and
-// the app must not quit mid-transfer without cancelling it.
+// The Remote menu (remote/): a run copies and verifies files of a server, and
+// the duplication resolver then removes the originals there, so it must not
+// overlap a pipeline run, and the app must not quit mid-transfer without
+// cancelling it.
 const remoteApi: RemoteIpcHandle = registerRemoteIpc({
     ipcMain, dialog, shell,
     getWindow: () => mainWindow,

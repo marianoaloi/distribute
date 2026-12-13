@@ -24,7 +24,8 @@ import type { TransferFs, VerifiedFile } from "./transfer";
 //   1 download  - copy + verify every file (.part, size, MD5 vs server md5sum)
 //   2 import    - DB rows in one transaction, then the cache files
 //   3 cleanup   - SFTP unlink of the VERIFIED originals only, then their cache files
-// A cancel or an error before phase 3 deletes nothing.
+// A cancel or an error before phase 3 deletes nothing. A copy-only plan (a
+// list of paths or a sample) has no phase 3 at all: it ends after the import.
 
 const DOWNLOAD_PARALLEL = 4;
 const PROGRESS_INTERVAL_MS = 250;
@@ -94,9 +95,12 @@ class Run {
 
     get stallMs(): number { return this.deps.stallMs ?? STALL_MS; }
 
+    // Only the resolver's own plans may delete originals; anything else copies.
+    get deletesOriginals(): boolean { return this.plan.plan.source === "algorithm"; }
+
     snapshot(): RemoteProgress {
         return {
-            runId: this.runId, phase: this.phase, filesTotal: this.plan.files.length, filesDone: this.filesDone,
+            runId: this.runId, source: this.plan.plan.source, phase: this.phase, filesTotal: this.plan.files.length, filesDone: this.filesDone,
             filesVerified: this.verified.length, bytesTotal: this.plan.plan.totalBytes, bytesDone: this.bytesDone,
             current: [...this.inFlight].slice(0, 4), phaseDone: this.phaseDone, phaseTotal: this.phaseTotal,
             skippedCount: this.errors.length + this.plan.plan.skippedTotal, errors: [...this.shown], cancelRequested: this.cancel.soft,
@@ -138,7 +142,7 @@ class Run {
     summary(outcome: RemoteOutcome): RemoteSummary {
         const all = [...this.plan.plan.skipped, ...this.errors];
         const result: RemoteSummary = {
-            runId: this.runId, outcome, destFolder: this.plan.request.destFolder, groups: this.plan.plan.groups,
+            runId: this.runId, source: this.plan.plan.source, outcome, destFolder: this.plan.request.destFolder, groups: this.plan.plan.groups,
             filesVerified: this.verified.length, bytesVerified: this.verified.reduce((s, v) => s + v.size, 0),
             mediaRowsImported: this.imported?.mediaRows ?? 0, cacheFilesCopied: this.cacheCopied, cacheDeleted: this.cacheDeleted,
             serverDeleted: this.deleted, serverKept: this.plan.files.length - this.deleted - this.gone,
@@ -179,7 +183,9 @@ const importRows = async (run: Run, dbPath: string | null): Promise<void> => {
     const server = dbPath !== null ? await run.deps.openServerDb(dbPath) : null;
     try {
         run.imported = await run.deps.importDb({
-            server, files: run.verified, groups: run.plan.groups, algorithm: run.plan.request.algorithm,
+            // A listed file that is no media gets no row: the app could not show it.
+            server, files: run.deletesOriginals ? run.verified : run.verified.filter(f => f.kind !== ""),
+            groups: run.plan.groups, algorithm: run.plan.plan.algorithm ?? "",
             serverRoot: run.plan.serverRoot, destRoot: run.plan.request.destFolder,
         });
         run.warnings.push(...run.imported.warnings);
@@ -247,13 +253,11 @@ const cleanupCache = async (run: Run, session: RemoteSession, cache: CacheCopyRe
     run.warnings.push(...r.warnings);
 };
 
-const execute = async (run: Run, sessions: RemoteSession[]): Promise<RemoteOutcome> => {
+// The local copy of the server database to read the rows from: the plan's own
+// (copy-only plans), or the one saved next to the destination's index.
+const databasePath = async (run: Run, session: RemoteSession): Promise<string | null> => {
     const { deps, plan } = run;
-    const session = await deps.connect(plan.request);
-    sessions.push(session);
-    if ((await checkLock(session, plan.serverRoot)).state === "busy") {
-        throw new RemoteFailure("lock-busy", "The LSR CLI is running on the server. Wait for it to finish and retry.");
-    }
+    if (plan.serverDbPath !== undefined) return plan.serverDbPath;
     run.setPhase("database", plan.plan.serverDbBytes ?? 0);
     const savedPath = savedServerDbPathOf(plan.request.destFolder, plan.request.host, plan.serverRoot);
     const db = await provideServerDb(session, deps.fsx, { root: plan.serverRoot, savedPath, reload: plan.request.reloadServerDb === true },
@@ -262,12 +266,23 @@ const execute = async (run: Run, sessions: RemoteSession[]): Promise<RemoteOutco
     else run.notes.push(db.reused
         ? `Server database: the saved copy ${path.basename(db.path)} was reused (delete it, or tick "download it again", when the server changed).`
         : `Server database: downloaded and saved as ${path.basename(db.path)} in tmp/hashIndex; later runs reuse it.`);
+    return db.path;
+};
+
+const execute = async (run: Run, sessions: RemoteSession[]): Promise<RemoteOutcome> => {
+    const { deps, plan } = run;
+    const session = await deps.connect(plan.request);
+    sessions.push(session);
+    if (run.deletesOriginals && (await checkLock(session, plan.serverRoot)).state === "busy") {
+        throw new RemoteFailure("lock-busy", "The LSR CLI is running on the server. Wait for it to finish and retry.");
+    }
+    const dbPath = await databasePath(run, session);
     if (run.cancel.soft) return "cancelled";
 
     await downloadAll(run, session);
     if (run.cancel.soft) return "cancelled";
 
-    try { await importRows(run, db.path); } catch (e) {
+    try { await importRows(run, dbPath); } catch (e) {
         const known = e instanceof RemoteFailure ? e : null;
         run.fatal = known ? known.toError() : { code: "db-import", message: `Importing the database rows failed: ${(e as Error).message}` };
         run.notes.push("Nothing was deleted on the server.");
@@ -275,6 +290,8 @@ const execute = async (run: Run, sessions: RemoteSession[]): Promise<RemoteOutco
     }
     const cache = await copyCacheFiles(run, session);
     if (run.cancel.soft) return "cancelled";
+    const skipped = plan.plan.skippedTotal + run.errors.length;
+    if (!run.deletesOriginals) return skipped > 0 ? "completed-with-errors" : "completed";
 
     await cleanup(run, session, cache, sessions);
     if (run.cancel.soft) return "cancelled";
@@ -307,7 +324,10 @@ export const createRunner = (deps: RunDeps): Runner => {
                     run.notes.push(run.cleanupStarted ? "The run stopped during the cleanup: originals not listed as deleted were kept on the server." : "Nothing was deleted on the server.");
                 }
             } finally {
-                if (outcome === "cancelled") run.notes.push("Cancelled: originals that were not yet removed stay on the server.");
+                if (outcome === "cancelled") {
+                    run.notes.push(run.deletesOriginals ? "Cancelled: originals that were not yet removed stay on the server."
+                        : "Cancelled: the files copied so far stay in the destination. Nothing was changed on the server.");
+                }
                 run.setPhase("finishing");
                 for (const s of sessions) s.close();
                 current = null;

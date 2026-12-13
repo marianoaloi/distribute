@@ -20,6 +20,7 @@ export const RemoteProgressView = () => {
     const fraction = progressFraction(progress);
     const cancelling = progress.cancelRequested;
     const errors = progress.errors.slice().reverse();
+    const moves = progress.source === "algorithm";
 
     return (
         <>
@@ -41,15 +42,16 @@ export const RemoteProgressView = () => {
             )}
             {errors.length > 0 && (
                 <div>
-                    <SmallText>Last problems (these files stay on the server)</SmallText>
+                    <SmallText>Last problems ({moves ? "these files stay on the server" : "these files were not copied"})</SmallText>
                     <ScrollList>
                         {errors.map((s, i) => <li key={i}>{s.relPath} <small>- {SKIP_REASON_LABELS[s.reason]}{s.detail ? ` (${s.detail})` : ""}</small></li>)}
                     </ScrollList>
                 </div>
             )}
             <SmallText>
-                Cancel stops after the files in progress. An original is deleted only after its copy is verified,
-                and nothing is deleted if you cancel before the removal phase.
+                Cancel stops after the files in progress. {moves
+                    ? "An original is deleted only after its copy is verified, and nothing is deleted if you cancel before the removal phase."
+                    : "The files are only copied: nothing is deleted on the server."}
             </SmallText>
             <RemoteActions>
                 <Button variant="outlined" color="warning" disabled={cancelling} onClick={() => dispatch(RemoteCancel())}>

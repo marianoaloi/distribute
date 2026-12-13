@@ -28,11 +28,11 @@ const until = async (cond: () => boolean, ms = 5000) => {
 }
 
 const progressEvent = (o: Partial<RemoteProgress> = {}): RemoteProgress => ({
-    runId: "r1", phase: "download", filesTotal: 2, filesDone: 1, filesVerified: 1, bytesTotal: 2, bytesDone: 1, current: [], phaseDone: 1,
+    runId: "r1", source: "algorithm", phase: "download", filesTotal: 2, filesDone: 1, filesVerified: 1, bytesTotal: 2, bytesDone: 1, current: [], phaseDone: 1,
     phaseTotal: 2, skippedCount: 0, errors: [], cancelRequested: false, ...o,
 })
 const summaryEvent = (o: Partial<RemoteSummary> = {}): RemoteSummary => ({
-    runId: "r1", outcome: "completed", destFolder: scn.dest, groups: 1, filesVerified: 2, bytesVerified: 2, mediaRowsImported: 2,
+    runId: "r1", source: "algorithm", outcome: "completed", destFolder: scn.dest, groups: 1, filesVerified: 2, bytesVerified: 2, mediaRowsImported: 2,
     cacheFilesCopied: 0, cacheDeleted: 0, serverDeleted: 2, serverKept: 0, skipped: [], skippedTotal: 0, notes: [], warnings: [], durationMs: 1, ...o,
 })
 
@@ -93,8 +93,10 @@ const setup = (o: { runner?: Runner; isBusy?: () => boolean; connect?: RemoteIpc
 }
 
 describe("remotePlan", () => {
-    it("registers exactly the six request channels", () => {
-        expect([...setup().listeners.keys()].sort()).toEqual(["remoteCancel", "remoteChooseFolder", "remotePlan", "remoteRun", "remoteShowInFolder", "remoteStatus"])
+    it("registers exactly these request channels", () => {
+        expect([...setup().listeners.keys()].sort()).toEqual([
+            "remoteCancel", "remoteChooseDb", "remoteChooseFolder", "remoteFetchPlan", "remotePlan", "remoteReadDb", "remoteRun", "remoteShowInFolder", "remoteStatus",
+        ])
     })
     it("validates in main: an invalid request never connects", async () => {
         const ipc = setup()
@@ -211,6 +213,48 @@ describe("remoteRun", () => {
         expect(ipc.last("remoteFinished")).toMatchObject({ outcome: "completed", serverDeleted: 2 })
         expect(ipc.all("remoteProgress").length).toBeGreaterThan(0)
         expect([...scn.server.unlinked].sort()).toEqual(["/opt/huge/maloi/a.jpg", "/opt/huge/maloi/b.jpg"])
+    })
+})
+
+describe("copy-only downloads (a list of paths, a sample)", () => {
+    const listRequest = (o = {}) => ({
+        username: "maloi", host: "nas", destFolder: scn.dest, dbPath: scn.localDb, query: { kind: "list", paths: ["/opt/huge/maloi/a.jpg"] }, ...o,
+    })
+
+    it("plans and runs without a delete confirmation, and deletes nothing even when one is sent", async () => {
+        const ipc = setup()
+        for (const confirmDelete of [false, true]) {
+            ipc.sent.length = 0
+            ipc.send("remoteFetchPlan", listRequest())
+            await until(() => !!ipc.last("remotePlanResult"))
+            const { plan } = ipc.last("remotePlanResult")
+            expect(plan).toMatchObject({ source: "list", files: 1 })
+            ipc.send("remoteRun", { planId: plan.planId, confirmDelete })
+            await until(() => !!ipc.last("remoteFinished"), 20_000)
+            expect(ipc.last("remoteFinished")).toMatchObject({ source: "list", outcome: "completed", filesVerified: 1, serverDeleted: 0 })
+        }
+        expect(scn.server.unlinked).toEqual([])
+    })
+    it("an invalid request never connects", async () => {
+        const ipc = setup()
+        ipc.send("remoteFetchPlan", listRequest({ query: { kind: "list", paths: ["a.jpg"] } }))
+        await until(() => !!ipc.last("remotePlanResult"))
+        expect(ipc.last("remotePlanResult")).toMatchObject({ ok: false, error: { code: "invalid-request" } })
+        expect(ipc.connect).not.toHaveBeenCalled()
+    })
+    it("remoteChooseDb and remoteReadDb answer with what the database holds", async () => {
+        const ipc = setup({ dialogPath: scn.localDb })
+        ipc.send("remoteChooseDb", { destFolder: scn.dest })
+        await until(() => !!ipc.last("remoteDbInfo"))
+        ipc.send("remoteReadDb", { path: scn.localDb })
+        await until(() => ipc.all("remoteDbInfo").length === 2)
+        for (const r of ipc.all("remoteDbInfo")) {
+            expect(r).toMatchObject({ ok: true, info: { path: scn.localDb, media: { image: 2, gif: 0, video: 0 }, classNames: ["cat", "dog"] } })
+        }
+        const missing = `${scn.localDb}.gone`
+        ipc.send("remoteReadDb", { path: missing })
+        await until(() => ipc.all("remoteDbInfo").length === 3)
+        expect(ipc.last("remoteDbInfo")).toMatchObject({ ok: false, path: missing, error: { code: "db-open" } })
     })
 })
 

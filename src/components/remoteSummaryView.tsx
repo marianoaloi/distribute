@@ -24,19 +24,21 @@ export const RemoteSummaryView = () => {
 
     const outcome = OUTCOME_TEXT[summary.outcome];
     const canOpen = summary.filesVerified > 0;
+    const moves = summary.source === "algorithm";
+    const outcomeText = !moves && summary.outcome === "completed-with-errors" ? "Transfer completed, but some files were not copied." : outcome.text;
 
     return (
         <>
             <RemoteTitle>Summary</RemoteTitle>
-            <Alert severity={outcome.severity}>{outcome.text}{summary.error ? ` ${summary.error.message}` : ""}</Alert>
+            <Alert severity={outcome.severity}>{outcomeText}{summary.error ? ` ${summary.error.message}` : ""}</Alert>
             <RemoteStats>
-                <dt>Groups</dt><dd>{summary.groups}</dd>
+                {moves && <><dt>Groups</dt><dd>{summary.groups}</dd></>}
                 <dt>Files copied and verified</dt><dd>{summary.filesVerified} ({formatBytes(summary.bytesVerified)})</dd>
-                <dt>Originals deleted from the server</dt><dd>{summary.serverDeleted}</dd>
-                <dt>Originals kept on the server</dt><dd>{summary.serverKept}</dd>
+                {moves && <><dt>Originals deleted from the server</dt><dd>{summary.serverDeleted}</dd></>}
+                {moves && <><dt>Originals kept on the server</dt><dd>{summary.serverKept}</dd></>}
                 <dt>Database rows imported</dt><dd>{summary.mediaRowsImported}</dd>
                 <dt>Thumbnail files copied</dt><dd>{summary.cacheFilesCopied}</dd>
-                <dt>Thumbnail files deleted from the server</dt><dd>{summary.cacheDeleted}</dd>
+                {moves && <><dt>Thumbnail files deleted from the server</dt><dd>{summary.cacheDeleted}</dd></>}
                 <dt>Duration</dt><dd>{formatDuration(summary.durationMs)}</dd>
                 <dt>Destination</dt><dd>{summary.destFolder}</dd>
             </RemoteStats>
@@ -44,7 +46,7 @@ export const RemoteSummaryView = () => {
             {summary.warnings.map((w, i) => <Alert key={`w${i}`} severity="warning">{w}</Alert>)}
             {summary.skippedTotal > 0 && (
                 <div>
-                    <SmallText>{summary.skippedTotal} file(s) were not moved and stay on the server</SmallText>
+                    <SmallText>{summary.skippedTotal} file(s) were not {moves ? "moved and stay on the server" : "copied"}</SmallText>
                     <ScrollList>
                         {summary.skipped.map((s, i) => <li key={i}>{s.relPath} <small>- {SKIP_REASON_LABELS[s.reason]}{s.detail ? ` (${s.detail})` : ""}</small></li>)}
                     </ScrollList>

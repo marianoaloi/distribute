@@ -7,6 +7,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import type { RemotePlan, RemoteProgress, RemoteSummary } from "../../types/remote"
 import { RemotePlanView } from "./remotePlanView"
 import { RemoteProgressView } from "./remoteProgressView"
+import { RemoteFetchFormView } from "./remoteFetchFormView"
 import { RemoteFormView } from "./remoteFormView"
 import { RemoteSummaryView } from "./remoteSummaryView"
 
@@ -15,6 +16,7 @@ const mockDispatch = jest.fn()
 
 jest.mock("../lib/redux", () => ({
     ...jest.requireActual("../lib/redux/slices/remote/remoteForm"),
+    ...jest.requireActual("../lib/redux/slices/remote/remoteFetchForm"),
     ...jest.requireActual("../lib/redux/slices/remote/remote.reduce"),
     useSelector: (select: (s: unknown) => unknown) => select({ remote: mockRemote }),
     useDispatch: () => mockDispatch,
@@ -23,6 +25,14 @@ jest.mock("../lib/redux", () => ({
     selectRemoteProgress: (s: any) => s.remote.progress,
     selectRemoteSummary: (s: any) => s.remote.summary,
     selectRemoteError: (s: any) => s.remote.error,
+    selectRemoteSource: (s: any) => s.remote.source,
+    selectRemoteFetch: (s: any) => s.remote.fetch,
+    selectRemoteDbInfo: (s: any) => s.remote.dbInfo,
+    selectRemoteDbError: (s: any) => s.remote.dbError,
+    RemoteRunCopy: (planId: string) => ({ type: "test/RemoteRunCopy", planId }),
+    RemoteSendFetch: (source: string) => ({ type: "test/RemoteSendFetch", source }),
+    RemoteChooseDb: (destFolder: string) => ({ type: "test/RemoteChooseDb", destFolder }),
+    RemoteReadDb: (path: string) => ({ type: "test/RemoteReadDb", path }),
     RemoteRun: (planId: string) => ({ type: "test/RemoteRun", planId }),
     RemoteCancel: () => ({ type: "test/RemoteCancel" }),
     RemoteSendPlan: (form: unknown) => ({ type: "test/RemoteSendPlan", form }),
@@ -36,14 +46,14 @@ const form = {
     maxGroups: "10", destFolder: "C:\\dest", reloadServerDb: false,
 }
 const plan: RemotePlan = {
-    planId: "plan-7", algorithm: "pixel", serverRoot: "/srv/media", destFolder: "C:\\dest", groupsAvailable: 9, groups: 2,
+    planId: "plan-7", source: "algorithm", algorithm: "pixel", query: null, passedOver: null, serverRoot: "/srv/media", destFolder: "C:\\dest", groupsAvailable: 9, groups: 2,
     files: 3, totalBytes: 3000, overwrites: 1, alreadyGone: 0,
     skipped: [{ relPath: "<folder>/AUX.jpg", reason: "invalid-windows-name" }], skippedTotal: 1, sample: ["<folder>/a.jpg"],
     serverDbBytes: 2048, serverDbFile: "server_nas.local_srv.media.db", serverDbAction: "download", serverDbSavedBytes: null,
     freeBytes: null, lock: "free", warnings: [],
 }
 const progress: RemoteProgress = {
-    runId: "r", phase: "download", filesTotal: 3, filesDone: 1, filesVerified: 1, bytesTotal: 3000, bytesDone: 1000,
+    runId: "r", source: "algorithm", phase: "download", filesTotal: 3, filesDone: 1, filesVerified: 1, bytesTotal: 3000, bytesDone: 1000,
     current: ["<folder>/b.jpg"], phaseDone: 0, phaseTotal: 0, skippedCount: 1,
     errors: [{ relPath: "<folder>/c.jpg", reason: "md5-mismatch" }], cancelRequested: false,
 }
@@ -109,6 +119,82 @@ describe("RemotePlanView (confirm step)", () => {
     })
 })
 
+describe("a copy-only plan (list or sample)", () => {
+    const copy: RemotePlan = {
+        ...plan, planId: "plan-8", source: "sample", algorithm: null, groups: 0, groupsAvailable: 0, skipped: [], skippedTotal: 0,
+        query: "only video; cat >= 50%", passedOver: { inDestination: 4, gone: 1, unusable: 0 },
+    }
+    it("says nothing is deleted, shows the query, and downloads without a tick", () => {
+        mockRemote.plan = copy
+        render(<RemotePlanView />)
+        expect(screen.queryByText(/DELETED/)).toBeNull()
+        expect(screen.queryByRole("checkbox")).toBeNull()
+        expect(screen.getByText(/nothing is deleted or changed on the server/i)).toBeInTheDocument()
+        expect(screen.getByText("only video; cat >= 50%")).toBeInTheDocument()
+        expect(screen.getByText(/4 already here, 1 gone from the server/)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole("button", { name: "Download" }))
+        expect(mockDispatch.mock.calls).toEqual([[{ type: "test/RemoteRunCopy", planId: "plan-8" }]])
+    })
+    it("a list names the files that were not found", () => {
+        mockRemote.plan = { ...copy, source: "list", query: null, passedOver: null, skipped: [{ relPath: "x/none.jpg", reason: "not-found" }], skippedTotal: 1 }
+        render(<RemotePlanView />)
+        expect(screen.getByText("1 file(s) will NOT be copied")).toBeInTheDocument()
+        expect(screen.getByText(/Not found on the server/)).toBeInTheDocument()
+    })
+    it("the progress and the summary never speak of deleted originals", () => {
+        mockRemote = { ...mockRemote, progress: { ...progress, source: "list" }, summary: {
+            runId: "r", source: "list", outcome: "completed-with-errors", destFolder: "C:\\dest", groups: 0, filesVerified: 2, bytesVerified: 2, mediaRowsImported: 2,
+            cacheFilesCopied: 0, cacheDeleted: 0, serverDeleted: 0, serverKept: 2, skipped: [], skippedTotal: 1, notes: [], warnings: [], durationMs: 1,
+        } }
+        render(<><RemoteProgressView /><RemoteSummaryView /></>)
+        expect(screen.queryByText(/originals? (is|are)? ?(deleted|kept)/i)).toBeNull()
+        expect(screen.getByText(/some files were not copied/i)).toBeInTheDocument()
+    })
+})
+
+describe("RemoteFetchFormView", () => {
+    const dbInfo = {
+        path: "C:\\a.db", serverRoot: "/srv/media", media: { image: 1200, gif: 3, video: 40 }, classNames: ["cat", "dog"],
+        groups: [{ name: "pets", expr: "0 || 1", ast: { op: "or", args: [{ op: "class", id: 0 }, { op: "class", id: 1 }] } }],
+    }
+    const fetch = { dbPath: "C:\\a.db", pathList: "/srv/media/a.jpg\n/srv/media/b.jpg", mediaType: "all", sampleSize: "10", classFilter: [], classPresence: "" }
+    const open = (source: "list" | "sample", o: Record<string, unknown> = {}) => {
+        mockRemote = { ...mockRemote, screen: "form", source, plan: null, form, fetch, dbInfo, dbError: null, ...o }
+        render(<RemoteFetchFormView />)
+    }
+    const send = () => screen.getByRole("button", { name: "Send" })
+
+    it("sends a list of paths", () => {
+        open("list")
+        expect(screen.getByText(/Server folder \/srv\/media - 1,243 media, 2 classes, 1 groups/)).toBeInTheDocument()
+        expect(screen.getByText("2 file(s)")).toBeInTheDocument()
+        fireEvent.click(send())
+        expect(mockDispatch.mock.calls).toEqual([[{ type: "test/RemoteSendFetch", source: "list" }]])
+    })
+    it("names the line of a bad path and keeps Send disabled", () => {
+        open("list", { fetch: { ...fetch, pathList: "/srv/media/a.jpg\n\nb.jpg" } })
+        expect(screen.getByText(/^Line 3: Must be an absolute path/)).toBeInTheDocument()
+        expect(send()).toBeDisabled()
+    })
+    it("the sample form offers the same class conditions as the local filter", () => {
+        open("sample")
+        expect(send()).toBeEnabled()
+        fireEvent.click(screen.getByRole("button", { name: "NOT" }))
+        expect(mockDispatch.mock.calls[0][0]).toMatchObject({ type: "remote/setRemoteFetch", payload: { classFilter: [[{ className: "", negate: true }]] } })
+    })
+    it("a remembered database is read again, and Send waits for it", () => {
+        open("sample", { dbInfo: null })
+        expect(mockDispatch.mock.calls).toEqual([[{ type: "test/RemoteReadDb", path: "C:\\a.db" }]])
+        expect(send()).toBeDisabled()
+    })
+    it("a database that cannot be read shows why and is not asked again", () => {
+        open("list", { dbInfo: null, dbError: "This file is not an index database of the app." })
+        expect(screen.getByText(/not an index database/)).toBeInTheDocument()
+        expect(mockDispatch).not.toHaveBeenCalled()
+        expect(send()).toBeDisabled()
+    })
+})
+
 describe("RemoteProgressView", () => {
     beforeEach(() => { mockRemote = { ...mockRemote, screen: "running", progress } })
 
@@ -169,7 +255,7 @@ describe("RemoteFormView", () => {
 
 describe("RemoteSummaryView", () => {
     const summary = {
-        runId: "r", outcome: "completed-with-errors", destFolder: "C:\\dest", groups: 2, filesVerified: 2, bytesVerified: 2000,
+        runId: "r", source: "algorithm", outcome: "completed-with-errors", destFolder: "C:\\dest", groups: 2, filesVerified: 2, bytesVerified: 2000,
         mediaRowsImported: 2, cacheFilesCopied: 4, cacheDeleted: 4, serverDeleted: 2, serverKept: 1,
         skipped: [{ relPath: "<folder>/CON.jpg", reason: "invalid-windows-name" }], skippedTotal: 1, notes: [], warnings: [], durationMs: 61000,
     } as RemoteSummary

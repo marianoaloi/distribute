@@ -4,22 +4,22 @@
 // with a fake ipcRenderer.
 import type { RemotePlan, RemoteProgress, RemoteSummary } from "../../../../../types/remote"
 import reducer, {
-    closeRemoteScreen, openRemoteScreen, remoteBackToForm, remoteFinishedReceived, remotePlanReceived, remotePlanStarted,
-    remoteProgressReceived, remoteRunStarted, RemoteState, remoteStateReceived, setRemoteForm,
+    closeRemoteScreen, openRemoteScreen, remoteBackToForm, remoteDbInfoReceived, remoteFinishedReceived, remotePlanReceived, remotePlanStarted,
+    remoteProgressReceived, remoteRunStarted, RemoteState, remoteStateReceived, setRemoteFetch, setRemoteForm,
 } from "./remote.reduce"
 
 const plan: RemotePlan = {
-    planId: "plan-1", algorithm: "pixel", serverRoot: "/srv/media", destFolder: "C:\\dest", groupsAvailable: 5, groups: 2,
+    planId: "plan-1", source: "algorithm", algorithm: "pixel", query: null, passedOver: null, serverRoot: "/srv/media", destFolder: "C:\\dest", groupsAvailable: 5, groups: 2,
     files: 3, totalBytes: 300, overwrites: 0, alreadyGone: 0, skipped: [], skippedTotal: 0, sample: ["a.jpg"],
     serverDbBytes: 1000, serverDbFile: "server_nas_srv.media.db", serverDbAction: "download", serverDbSavedBytes: null,
     freeBytes: null, lock: "free", warnings: [],
 }
 const progress: RemoteProgress = {
-    runId: "run-1", phase: "download", filesTotal: 3, filesDone: 1, filesVerified: 1, bytesTotal: 300, bytesDone: 100,
+    runId: "run-1", source: "algorithm", phase: "download", filesTotal: 3, filesDone: 1, filesVerified: 1, bytesTotal: 300, bytesDone: 100,
     current: ["b.jpg"], phaseDone: 0, phaseTotal: 0, skippedCount: 0, errors: [], cancelRequested: false,
 }
 const summary: RemoteSummary = {
-    runId: "run-1", outcome: "completed", destFolder: "C:\\dest", groups: 2, filesVerified: 3, bytesVerified: 300,
+    runId: "run-1", source: "algorithm", outcome: "completed", destFolder: "C:\\dest", groups: 2, filesVerified: 3, bytesVerified: 300,
     mediaRowsImported: 3, cacheFilesCopied: 0, cacheDeleted: 0, serverDeleted: 3, serverKept: 0, skipped: [], skippedTotal: 0,
     notes: [], warnings: [], durationMs: 10,
 } as RemoteSummary
@@ -75,6 +75,24 @@ describe("remote reducer", () => {
     it("menu click opens the form only when closed, and keeps a step in progress", () => {
         expect(reducer(at("closed", { error: { code: "busy", message: "x" } }), openRemoteScreen())).toMatchObject({ screen: "form", error: null })
         expect(reducer(at("running", { progress }), openRemoteScreen())).toEqual(at("running", { progress }))
+    })
+    it("each menu item opens its own form, also over another form, but never over a plan or a run", () => {
+        let s = reducer(initial(), openRemoteScreen("list"))
+        expect(s).toMatchObject({ screen: "form", source: "list" })
+        s = reducer(s, openRemoteScreen("sample"))
+        expect(s).toMatchObject({ screen: "form", source: "sample" })
+        for (const screen of ["planning", "confirm", "running", "summary"] as const) {
+            expect(reducer(at(screen, { source: "sample" }), openRemoteScreen("list"))).toEqual(at(screen, { source: "sample" }))
+        }
+    })
+    it("a database that was read fills the form and drops the conditions it cannot answer", () => {
+        const term = (className: string, group?: string) => ({ className, negate: false, ...(group && { group }) })
+        const info = { path: "C:\\a.db", serverRoot: "/srv", media: { image: 1, gif: 0, video: 0 }, classNames: ["cat"], groups: [] }
+        let s = reducer(at("form"), setRemoteFetch({ classFilter: [[term("cat"), term("horse")], [term("", "pets")], [term("")]] }))
+        s = reducer(s, remoteDbInfoReceived({ ok: true, info }))
+        expect(s).toMatchObject({ dbInfo: info, dbError: null, fetch: { dbPath: "C:\\a.db", classFilter: [[term("cat")], [term("")]] } })
+        s = reducer(s, remoteDbInfoReceived({ ok: false, path: "C:\\b.db", error: { code: "db-open", message: "not a database" } }))
+        expect(s).toMatchObject({ dbInfo: null, dbError: "not a database", fetch: { dbPath: "C:\\b.db" } })
     })
     it("Back from the confirm step drops the plan; elsewhere it does nothing", () => {
         expect(reducer(at("confirm", { plan }), remoteBackToForm())).toMatchObject({ screen: "form", plan: null })
@@ -167,6 +185,23 @@ describe("remote thunks", () => {
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "remote/remoteRunStarted" }))
         expect(ipc.send.mock.calls).toEqual([["remoteRun", { planId: "plan-1", confirmDelete: true }]])
     })
+    it("a copy-only plan runs without the delete confirmation", () => {
+        const { ipc, actions } = loadThunks()
+        actions.RemoteRunCopy("plan-2")(jest.fn())
+        expect(ipc.send.mock.calls).toEqual([["remoteRun", { planId: "plan-2", confirmDelete: false }]])
+    })
+    it("Send of a list or a sample asks main for a plan only, and does not remember the paths", () => {
+        const { ipc, actions } = loadThunks()
+        const fetch = { dbPath: "C:\\a.db", pathList: "/srv/a.jpg\n\n /srv/b.jpg ", mediaType: "video" as const, sampleSize: "5", classFilter: [], classPresence: "" as const }
+        const common = { username: "maloi", host: "nas", destFolder: "C:\\dest", dbPath: "C:\\a.db" }
+        actions.RemoteSendFetch("list", formValues, fetch)(jest.fn())
+        actions.RemoteSendFetch("sample", formValues, fetch)(jest.fn())
+        expect(ipc.send.mock.calls).toEqual([
+            ["remoteFetchPlan", { ...common, query: { kind: "list", paths: ["/srv/a.jpg", "/srv/b.jpg"] } }],
+            ["remoteFetchPlan", { ...common, query: { kind: "sample", mediaType: "video", classFilter: [], classPresence: "", size: 5 } }],
+        ])
+        expect(JSON.parse(localStorage.getItem("distribute.remote.fetch")!)).toEqual({ dbPath: "C:\\a.db", mediaType: "video", sampleSize: "5" })
+    })
     it("cancel, choose folder and show in folder each send their one channel", () => {
         const { ipc, actions } = loadThunks()
         actions.RemoteCancel()()
@@ -196,10 +231,14 @@ describe("remote thunks", () => {
         handler("remoteFinished")({}, summary)
         handler("remoteState")({}, { running: true, progress, summary: null })
         handler("remoteFolderChosen")({}, { path: "D:\\picked" })
+        handler("remoteDbInfo")({}, { ok: false, path: "x", error: { code: "db-open", message: "m" } })
+        handler("remoteOpenScreen")({}, { source: "sample" })
         expect(dispatch.mock.calls.map(c => c[0].type)).toEqual([
             "remote/openRemoteScreen", "remote/remotePlanReceived", "remote/remoteProgressReceived",
             "remote/remoteFinishedReceived", "remote/remoteStateReceived", "remote/setRemoteForm",
+            "remote/remoteDbInfoReceived", "remote/openRemoteScreen",
         ])
+        expect(dispatch.mock.calls[7][0].payload).toBe("sample")
         expect(dispatch.mock.calls[5][0].payload).toEqual({ destFolder: "D:\\picked" })
     })
     it("a cancelled folder dialog changes nothing", () => {

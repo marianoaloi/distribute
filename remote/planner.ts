@@ -6,7 +6,7 @@ import { buildRemotePlan, normalizeReportPaths } from "./plan";
 import type { InternalPlan } from "./plan";
 import { createCaseCollisionGuard, destPathFor, isAppTmpPath, posixInside, windowsPathProblem } from "./pathMap";
 import { parseReport, selectGroups } from "./reportSelect";
-import type { MemberVerdict, ReportMember } from "./reportSelect";
+import type { MemberVerdict, SelectedFile } from "./reportSelect";
 import type { RemotePlan, RemoteServerDbAction } from "../types/remote";
 import { savedServerDbPathOf, serverDbPathOf } from "./serverDb";
 import type { RemoteSession } from "./sshSession";
@@ -37,7 +37,7 @@ export const destDbPathOf = (dest: string): string => path.join(dest, "tmp", "ha
 
 // The nearest existing ancestor of the destination must be a writable
 // folder (the run creates the rest); the destination is never created here.
-const checkDestination = (dest: string, f: PlanFs): string => {
+export const checkDestination = (dest: string, f: PlanFs): string => {
     let existing = path.resolve(dest);
     while (!f.exists(existing)) {
         const parent = path.dirname(existing);
@@ -59,9 +59,15 @@ export const checkDestDb = (dest: string, f: PlanFs): void => {
     }
 };
 
-// Everything the planner asks about one report member, in the order that
-// keeps a rejected file from ever reaching the server.
-const memberChecker = (root: string, req: RemoteRequest, session: RemoteSession, deps: PlannerDeps) => {
+// Files of the plan whose local path is already taken.
+export const countOverwrites = (files: readonly SelectedFile[], destFolder: string, deps: PlannerDeps): number => files.filter(f => {
+    const dest = destPathFor(destFolder, f.relPath, deps.platform);
+    return dest !== null && deps.fsx.exists(dest);
+}).length;
+
+// Everything a planner asks about one server file, in the order that keeps a
+// rejected file from ever reaching the server.
+export const memberChecker = (root: string, destFolder: string, session: RemoteSession, deps: PlannerDeps) => {
     const guard = createCaseCollisionGuard(deps.platform);
     const skip = (relPath: string, reason: RemoteSkip["reason"], detail?: string): MemberVerdict => ({ kind: "skip", skip: { relPath, reason, detail } });
     let realRoot: Promise<string | null> | null = null;
@@ -71,11 +77,11 @@ const memberChecker = (root: string, req: RemoteRequest, session: RemoteSession,
         const base = await realRoot;
         return base !== null && (await session.realpath(serverPath)) === path.posix.join(base, rel);
     };
-    return async (m: ReportMember): Promise<MemberVerdict> => {
+    return async (m: { path: string }): Promise<MemberVerdict> => {
         const rel = posixInside(root, m.path);
         if (rel === null) return skip(m.path, "outside-root");
         if (isAppTmpPath(rel)) return skip(rel, "app-tmp-folder");
-        const problem = windowsPathProblem(rel, req.destFolder, deps.platform);
+        const problem = windowsPathProblem(rel, destFolder, deps.platform);
         if (problem) return skip(rel, problem.reason, problem.detail);
         const st = await session.lstat(m.path);
         if (st === null) return { kind: "gone" };
@@ -95,20 +101,18 @@ export const buildPlan = async (
     const report = normalizeReportPaths(parseReport((await session.readFile(req.reportPath, REPORT_MAX_BYTES)).toString("utf8")));
     if (report.root === "/") throw new RemoteFailure("report-invalid", "The report root cannot be the server's root folder");
     const lock = await assertLockFree(session, report.root);
-    const sel = await selectGroups(report, req.algorithm, req.maxGroups, memberChecker(report.root, req, session, deps));
+    const sel = await selectGroups(report, req.algorithm, req.maxGroups, memberChecker(report.root, req.destFolder, session, deps));
     // A saved copy of the server database is reused unless a reload was asked.
     const savedPath = savedServerDbPathOf(req.destFolder, req.host, report.root);
     const savedBytes = deps.fsx.fileSize(savedPath);
     const reuse = savedBytes !== null && req.reloadServerDb !== true;
     const db = reuse ? null : await session.lstat(serverDbPathOf(report.root));
     const dbAction: RemoteServerDbAction = reuse ? "reuse" : db === null ? "none" : savedBytes === null ? "download" : "reload";
-    const overwrites = sel.files.filter(f => {
-        const dest = destPathFor(req.destFolder, f.relPath, deps.platform);
-        return dest !== null && deps.fsx.exists(dest);
-    }).length;
     const plan = buildRemotePlan({
-        planId: deps.newId(), request: req, serverRoot: report.root, groupsAvailable: sel.groupsAvailable, groups: sel.groups,
-        files: sel.files, skipped: sel.skipped, alreadyGone: sel.alreadyGone, overwrites, serverDbBytes: db ? db.size : null,
+        planId: deps.newId(), source: "algorithm", algorithm: req.algorithm, query: null, passedOver: null, destFolder: req.destFolder,
+        serverRoot: report.root, groupsAvailable: sel.groupsAvailable, groups: sel.groups,
+        files: sel.files, skipped: sel.skipped, alreadyGone: sel.alreadyGone,
+        overwrites: countOverwrites(sel.files, req.destFolder, deps), serverDbBytes: db ? db.size : null,
         serverDbFile: path.basename(savedPath), serverDbAction: dbAction, serverDbSavedBytes: savedBytes,
         freeBytes: deps.fsx.freeBytes(freeAt), lock,
         warnings: dbAction === "none" ? ["The server has no index.db: files will be copied without database rows."] : [],

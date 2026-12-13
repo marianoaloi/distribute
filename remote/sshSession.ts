@@ -2,7 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import type { Client, ConnectConfig, SFTPWrapper, Stats } from "ssh2";
-import type { RemoteRequest } from "../types/remote";
+import type { RemoteConnection } from "../types/remote";
 import { RemoteFailure } from "./errors";
 import { checkHostKey, parseKnownHosts, serverHostKeyAlgorithms } from "./knownHosts";
 import type { HostKeyVerdict } from "./knownHosts";
@@ -31,7 +31,7 @@ export interface RemoteSession {
     close(): void;
 }
 
-export type SessionFactory = (req: RemoteRequest) => Promise<RemoteSession>;
+export type SessionFactory = (req: RemoteConnection) => Promise<RemoteSession>;
 
 const SFTP_NO_SUCH_FILE = 2;
 const SFTP_PERMISSION_DENIED = 3;
@@ -194,7 +194,7 @@ class SshSession implements RemoteSession {
 const openSftp = (conn: Client): Promise<SFTPWrapper> =>
     new Promise((resolve, reject) => conn.sftp((err, sftp) => (err ? reject(err) : resolve(sftp))));
 
-export const connect = async (req: RemoteRequest, deps: SshDeps = defaultSshDeps()): Promise<RemoteSession> => {
+export const connect = async (req: RemoteConnection, deps: SshDeps = defaultSshDeps()): Promise<RemoteSession> => {
     const port = req.port ?? 22;
     const auth = loadAuth(deps);
     const entries = parseKnownHosts(readKnownHosts(deps));

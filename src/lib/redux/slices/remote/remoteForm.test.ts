@@ -154,7 +154,7 @@ describe("formatBytes", () => {
 })
 
 const progress = (o: Partial<RemoteProgress>): RemoteProgress => ({
-    runId: "r", phase: "download", filesTotal: 0, filesDone: 0, filesVerified: 0, bytesTotal: 0, bytesDone: 0,
+    runId: "r", source: "algorithm", phase: "download", filesTotal: 0, filesDone: 0, filesVerified: 0, bytesTotal: 0, bytesDone: 0,
     current: [], phaseDone: 0, phaseTotal: 0, skippedCount: 0, errors: [], cancelRequested: false, ...o,
 })
 
@@ -179,7 +179,7 @@ describe("labels", () => {
     // Every reason of types/remote.ts: a reason without a label would show
     // "undefined" next to a file that stays on the server.
     const REASONS: RemoteSkipReason[] = [
-        "invalid-windows-name", "path-too-long", "case-collision", "outside-root", "app-tmp-folder", "symlink",
+        "not-found", "invalid-windows-name", "path-too-long", "case-collision", "outside-root", "app-tmp-folder", "symlink",
         "not-regular-file", "changed-since-plan", "download-failed", "size-mismatch", "md5-mismatch", "write-failed",
         "timeout", "network", "delete-refused", "delete-refused-changed", "delete-failed",
     ]

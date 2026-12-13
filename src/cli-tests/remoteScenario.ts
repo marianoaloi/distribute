@@ -10,9 +10,11 @@ import path from "path"
 import Database from "better-sqlite3"
 import { createSchema } from "../../compareImg/HashStore"
 import { buildPlan } from "../../remote/planner"
-import { realPlanFs, realRunDeps } from "../../remote/realDeps"
+import { buildFetchPlan } from "../../remote/fetchPlanner"
+import type { FetchPlannerDeps } from "../../remote/fetchPlanner"
+import { realPlannerDeps, realRunDeps } from "../../remote/realDeps"
 import type { RunDeps } from "../../remote/runner"
-import type { RemoteAlgorithm, RemoteRequest } from "../../types/remote"
+import type { RemoteAlgorithm, RemoteFetchQuery, RemoteRequest } from "../../types/remote"
 import { FakeServer } from "./remoteFakeServer"
 import { addServerMedia, md5, POSITIONS } from "./remoteDbFixtures"
 
@@ -20,7 +22,7 @@ export const ROOT = "/opt/huge/maloi"
 export const REPORT = `${ROOT}/tmp/reports/lsr-20261123-083833.json`
 export const MTIME = 1_700_000_000
 
-export interface MediaSpec { rel: string; video?: boolean; content?: string }
+export interface MediaSpec { rel: string; video?: boolean; content?: string; classId?: number }
 export interface GroupSpec { algorithm?: RemoteAlgorithm; id: string; members: string[] }
 
 export const oldIdOf = (rel: string) => md5(`${ROOT}/${rel}`)
@@ -32,9 +34,13 @@ export interface Scenario {
     tmpRoot: string
     media: Map<string, MediaSpec>
     request(o?: Partial<RemoteRequest>): RemoteRequest
-    plannerDeps(platform?: string): { fsx: ReturnType<typeof realPlanFs>; platform: string; newId: () => string }
+    plannerDeps(platform?: string): FetchPlannerDeps
     runDeps(o?: Partial<RunDeps>): RunDeps
     plan(o?: Partial<RemoteRequest>, platform?: string): ReturnType<typeof buildPlan>
+    // The copy of the server database "already on this PC" (outside the
+    // destination); unlike the server's own, it records its root folder.
+    localDb: string
+    fetchPlan(query: RemoteFetchQuery, deps?: Partial<FetchPlannerDeps>): ReturnType<typeof buildFetchPlan>
     destDb(): Database.Database
     cleanup(): void
 }
@@ -66,16 +72,23 @@ export const makeScenario = (spec: { media: MediaSpec[]; groups: GroupSpec[]; se
     }
     server.addFile(REPORT, JSON.stringify(report), MTIME)
 
+    const localDb = path.join(tmpRoot, "server_nas_opt.huge.maloi.db")
     if (spec.serverDb !== false) {
         const file = path.join(tmpRoot, "server-index.db")
         const raw = new Database(file)
         createSchema(raw as never)
         raw.exec("DROP TABLE folder_meta; DROP TABLE detection_focus; DROP TABLE detection_unfocus;")
         raw.prepare("INSERT INTO model_path (id, path, updatedAt) VALUES (7, '/models/yolo26.onnx', 1)").run()
-        raw.prepare("INSERT INTO detection_class (classId, name, updatedAt) VALUES (0, 'cat', 1)").run()
-        for (const m of spec.media) addServerMedia(raw, m.rel, { video: m.video })
+        raw.prepare("INSERT INTO detection_class (classId, name, updatedAt) VALUES (0, 'cat', 1), (1, 'dog', 1)").run()
+        raw.prepare("INSERT INTO detection_group (position, name, expr) VALUES (0, 'pets', '0 || 1'), (1, 'stale', '7')").run()
+        for (const m of spec.media) addServerMedia(raw, m.rel, { video: m.video, classId: m.classId })
         raw.close()
         server.addFile(`${ROOT}/tmp/hashIndex/index.db`, fs.readFileSync(file), MTIME)
+        fs.copyFileSync(file, localDb)
+        const copy = new Database(localDb)
+        copy.exec("CREATE TABLE folder_meta (key TEXT PRIMARY KEY, value TEXT)")
+        copy.prepare("INSERT INTO folder_meta (key, value) VALUES ('rootPath', ?)").run(ROOT)
+        copy.close()
     }
     if (spec.frames !== false) {
         for (const m of spec.media.filter(x => x.video)) {
@@ -84,14 +97,15 @@ export const makeScenario = (spec: { media: MediaSpec[]; groups: GroupSpec[]; se
     }
     let planSeq = 0
     const s: Scenario = {
-        server, dest, tmpRoot, media,
+        server, dest, tmpRoot, media, localDb,
         request: (o = {}) => ({ algorithm: "pixel", username: "maloi", host: "nas", reportPath: REPORT, maxGroups: 100, destFolder: dest, ...o }),
-        plannerDeps: (platform = spec.platform ?? "linux") => ({ fsx: realPlanFs(), platform, newId: () => `plan-${++planSeq}` }),
+        plannerDeps: (platform = spec.platform ?? "linux") => ({ ...realPlannerDeps(), platform, newId: () => `plan-${++planSeq}` }),
         runDeps: (o = {}) => ({
             ...realRunDeps(async () => server, () => undefined),
             platform: spec.platform ?? "linux", stallMs: 2000, ...o,
         }),
         plan: (o = {}, platform) => buildPlan(server, s.request(o), s.plannerDeps(platform)),
+        fetchPlan: (query, deps = {}) => buildFetchPlan(server, { username: "maloi", host: "nas", destFolder: dest, dbPath: localDb, query }, { ...s.plannerDeps(), ...deps }),
         destDb: () => new Database(path.join(dest, "tmp", "hashIndex", "index.db"), { readonly: true, fileMustExist: true }),
         cleanup: () => fs.rmSync(tmpRoot, { recursive: true, force: true }),
     }

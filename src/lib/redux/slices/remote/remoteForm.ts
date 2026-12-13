@@ -72,6 +72,7 @@ export const PHASE_LABELS: Record<RemotePhase, string> = {
 };
 
 export const SKIP_REASON_LABELS: Record<RemoteSkipReason, string> = {
+    "not-found": "Not found on the server",
     "invalid-windows-name": "Name not valid on Windows",
     "path-too-long": "Path too long for Windows",
     "case-collision": "Name differs only in case from another file",

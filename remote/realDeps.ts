@@ -5,9 +5,11 @@ import Database from "better-sqlite3";
 import { createSchema } from "../compareImg/HashStore";
 import { importIntoDest } from "./dbImport";
 import { destPathFor } from "./pathMap";
-import type { DestDbState, PlanFs, PlannerDeps } from "./planner";
+import type { FetchPlannerDeps } from "./fetchPlanner";
+import type { DestDbState, PlanFs } from "./planner";
 import type { RunDeps } from "./runner";
 import { wrapDatabase } from "./sqlAdapters";
+import type { ClosableSqlDb } from "./sqlDb";
 import type { SessionFactory } from "./sshSession";
 import type { TransferFs } from "./transfer";
 
@@ -64,7 +66,11 @@ export const realPlanFs = (): PlanFs => ({
     destDbState: readDestDbState,
 });
 
-export const realPlannerDeps = (): PlannerDeps => ({ fsx: realPlanFs(), platform: process.platform, newId: randomUUID });
+// Read/write, so SQLite can apply the copy's -wal; nothing writes rows to it.
+const openServerDb = async (p: string): Promise<ClosableSqlDb | null> => (fs.existsSync(p) ? wrapDatabase(new Database(p)) : null);
+
+export const realPlannerDeps = (): FetchPlannerDeps =>
+    ({ fsx: realPlanFs(), platform: process.platform, newId: randomUUID, openServerDb, random: Math.random });
 
 // releaseActiveDb: the app's global index handle may point at the
 // destination folder; it is released before the import owns the file.
@@ -74,7 +80,7 @@ export const realRunDeps = (connect: SessionFactory, releaseActiveDb: (destRoot:
     platform: process.platform,
     now: Date.now,
     newRunId: randomUUID,
-    openServerDb: async (p) => (fs.existsSync(p) ? wrapDatabase(new Database(p)) : null),
+    openServerDb,
     importDb: async (args) => {
         releaseActiveDb(args.destRoot);
         const dir = path.join(args.destRoot, "tmp", "hashIndex");

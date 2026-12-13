@@ -7,7 +7,7 @@
 // main would refuse.
 import os from "os"
 import path from "path"
-import { validateRequest } from "../../remote/validate"
+import { validateFetchRequest, validateRequest } from "../../remote/validate"
 import { isRemoteFormValid, toRemoteRequest } from "../lib/redux/slices/remote/remoteForm"
 import type { RemoteFormValues } from "../lib/remote/formValidation"
 
@@ -89,5 +89,36 @@ describe("renderer form validation agrees with main", () => {
     it("main refuses what the form lets through only for the destination (main checks absolute / not a root)", () => {
         expect(isRemoteFormValid(form({ destFolder: "relative" }))).toBe(true)
         expect(validateRequest(toRemoteRequest(form({ destFolder: "relative" }))).ok).toBe(false)
+    })
+})
+
+describe("validateFetchRequest (a list of paths, a sample)", () => {
+    const DB = path.join(os.tmpdir(), "server_nas_opt.huge.maloi.db")
+    const fetchOf = (o: Record<string, unknown> = {}) => ({ username: "maloi", host: "nas", destFolder: DEST, dbPath: DB, query: { kind: "list", paths: ["/opt/a.jpg"] }, ...o })
+    const sampleOf = (o: Record<string, unknown> = {}) => fetchOf({ query: { kind: "sample", mediaType: "all", classFilter: [], classPresence: "", size: 10, ...o } })
+
+    it("returns only the contract's fields", () => {
+        expect(validateFetchRequest({ ...fetchOf({ port: 22 }), extra: 1 })).toEqual({ ok: true, value: fetchOf({ port: 22 }) })
+        const classFilter = [[{ className: "cat", negate: true, score: -50 }], [{ className: "", group: "pets", negate: false, score: null }]]
+        expect(validateFetchRequest(sampleOf({ classFilter }))).toEqual({ ok: true, value: sampleOf({ classFilter }) })
+    })
+    it.each<[string, unknown]>([
+        ["no request", null],
+        ["a shell character in the host", fetchOf({ host: "nas; reboot" })],
+        ["a relative database path", fetchOf({ dbPath: "server.db" })],
+        ["a drive root as destination", fetchOf({ destFolder: path.parse(os.tmpdir()).root })],
+        ["no query", fetchOf({ query: undefined })],
+        ["an empty list", fetchOf({ query: { kind: "list", paths: [] } })],
+        ["a relative path in the list", fetchOf({ query: { kind: "list", paths: ["/opt/a.jpg", "b.jpg"] } })],
+        ["a path that climbs out", fetchOf({ query: { kind: "list", paths: ["/opt/../etc/shadow"] } })],
+        ["a line break in a path", fetchOf({ query: { kind: "list", paths: ["/opt/a\nb"] } })],
+        ["an unknown media type", sampleOf({ mediaType: "audio" })],
+        ["an unknown presence", sampleOf({ classPresence: "maybe" })],
+        ["a sample of zero", sampleOf({ size: 0 })],
+        ["a fractional sample", sampleOf({ size: 1.5 })],
+        ["a filter that is not a list of groups", sampleOf({ classFilter: [{ className: "cat", negate: false }] })],
+        ["a score out of range", sampleOf({ classFilter: [[{ className: "cat", negate: false, score: 101 }]] })],
+    ])("refuses %s", (_why, request) => {
+        expect(validateFetchRequest(request)).toMatchObject({ ok: false, error: { code: "invalid-request" } })
     })
 })

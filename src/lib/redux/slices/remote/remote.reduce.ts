@@ -1,8 +1,9 @@
 import { createSlice, PayloadAction } from "@reduxjs/toolkit";
-import type { RemoteError, RemotePlan, RemotePlanResult, RemoteProgress, RemoteSummary } from "../../../../../types/remote";
+import type { RemoteDbInfo, RemoteDbInfoResult, RemoteError, RemotePlan, RemotePlanResult, RemoteProgress, RemoteSource, RemoteSummary } from "../../../../../types/remote";
+import { knownTermsOnly, loadFetchForm, RemoteFetchForm } from "./remoteFetchForm";
 import { loadRemoteForm, RemoteFormValues } from "./remoteForm";
 
-export type { RemoteAlgorithm, RemoteError, RemotePlan, RemoteProgress, RemoteSummary, RemoteSkip, RemotePhase } from "../../../../../types/remote";
+export type { RemoteAlgorithm, RemoteDbInfo, RemoteSource, RemoteError, RemotePlan, RemoteProgress, RemoteSummary, RemoteSkip, RemotePhase } from "../../../../../types/remote";
 
 // closed: normal app view. form -> planning -> confirm -> running -> summary.
 // closeRemoteScreen refuses while planning or running, and the UI offers it
@@ -11,7 +12,14 @@ export type RemoteScreen = "closed" | "form" | "planning" | "confirm" | "running
 
 export interface RemoteState {
     screen: RemoteScreen
+    // Which menu item opened the screen, so which form it shows.
+    source: RemoteSource
+    // The server and destination fields are shared by the three forms.
     form: RemoteFormValues
+    fetch: RemoteFetchForm
+    // What main read in fetch.dbPath, or why it could not.
+    dbInfo: RemoteDbInfo | null
+    dbError: string | null
     plan: RemotePlan | null
     progress: RemoteProgress | null
     summary: RemoteSummary | null
@@ -22,7 +30,11 @@ export interface RemoteState {
 
 const initialState: RemoteState = {
     screen: "closed",
+    source: "algorithm",
     form: loadRemoteForm(),
+    fetch: loadFetchForm(),
+    dbInfo: null,
+    dbError: null,
     plan: null,
     progress: null,
     summary: null,
@@ -34,8 +46,23 @@ const remoteSlice = createSlice({
     name: "remote",
     initialState,
     reducers: {
-        // Menu click: keep whatever step is on screen, otherwise start at the form.
-        openRemoteScreen: (state): RemoteState => state.screen === "closed" ? { ...state, screen: "form", error: null } : state,
+        // Menu click: keep a plan, run or summary on screen, otherwise show the form of that menu item.
+        openRemoteScreen: (state, action: PayloadAction<RemoteSource | undefined>): RemoteState => {
+            const source = action.payload ?? "algorithm";
+            if (state.screen !== "closed" && (state.screen !== "form" || state.source === source)) return state;
+            return { ...state, screen: "form", source, error: null };
+        },
+        setRemoteFetch: (state, action: PayloadAction<Partial<RemoteFetchForm>>): RemoteState => ({
+            ...state,
+            fetch: { ...state.fetch, ...action.payload },
+        }),
+        // Another database may have other classes: conditions it cannot answer are dropped.
+        remoteDbInfoReceived: (state, action: PayloadAction<RemoteDbInfoResult>): RemoteState => {
+            const r = action.payload;
+            if (!r.ok) return { ...state, dbInfo: null, dbError: r.error.message, fetch: { ...state.fetch, dbPath: r.path } };
+            const classFilter = knownTermsOnly(state.fetch.classFilter, r.info);
+            return { ...state, dbInfo: r.info, dbError: null, fetch: { ...state.fetch, dbPath: r.info.path, classFilter } };
+        },
         setRemoteForm: (state, action: PayloadAction<Partial<RemoteFormValues>>): RemoteState => ({
             ...state,
             form: { ...state.form, ...action.payload },
@@ -84,7 +111,7 @@ const remoteSlice = createSlice({
 });
 
 export const {
-    openRemoteScreen, setRemoteForm, remotePlanStarted, remotePlanReceived, remoteBackToForm,
+    openRemoteScreen, setRemoteFetch, remoteDbInfoReceived, setRemoteForm, remotePlanStarted, remotePlanReceived, remoteBackToForm,
     remoteRunStarted, remoteProgressReceived, remoteFinishedReceived, remoteStateReceived, closeRemoteScreen,
 } = remoteSlice.actions;
 export default remoteSlice.reducer;

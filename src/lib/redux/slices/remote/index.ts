@@ -1,4 +1,5 @@
 export * from './remote.reduce'
 export * from './remoteForm'
+export * from './remoteFetchForm'
 export * from './selectors'
 export * from './electron.action'
