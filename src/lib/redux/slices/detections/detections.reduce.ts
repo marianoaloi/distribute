@@ -41,6 +41,12 @@ export interface MediaDetections {
     classScores: Record<string, ClassScoreRange>
 }
 
+// Reply to ExportYoloDataset: where the dataset went and what it holds, or why
+// it failed. See objectDetection/yoloExport.ts for what counts as skipped.
+export type YoloExportResult =
+    | { dir: string; images: number; labels: number; skipped: number; failed: number; error?: undefined }
+    | { error: string }
+
 interface DetectionsState {
     byId: Record<string, MediaDetections>
     detecting: boolean
@@ -59,6 +65,8 @@ interface DetectionsState {
     // override if one's active, else the user-set value, else 640. Null
     // until the first detectionSizeLoaded reply arrives.
     detectionSize: number | null
+    yoloExporting: boolean
+    yoloExportResult: YoloExportResult | null
 }
 
 const initialState: DetectionsState = {
@@ -73,6 +81,8 @@ const initialState: DetectionsState = {
     unfocus: [],
     lastProcessedId: null,
     detectionSize: null,
+    yoloExporting: false,
+    yoloExportResult: null,
 }
 
 const detectionsSlice = createSlice({
@@ -106,8 +116,8 @@ const detectionsSlice = createSlice({
                 ),
             },
         }),
-        // A media whose id changed (organize/sortMediaByKind.ts relocates it
-        // and media ids are md5(path)) keeps its overlay under the new id.
+        // A media whose id changed (the background hash pass gave an unreadable
+        // file its content id) keeps its overlay under the new id.
         rekeyDetections: (state, action) => {
             const { id, newId } = action.payload
             if (!(id in state.byId)) return state
@@ -144,8 +154,18 @@ const detectionsSlice = createSlice({
             ...state,
             detectionSize: action.payload,
         }),
+        startYoloExport: (state) => ({
+            ...state,
+            yoloExporting: true,
+            yoloExportResult: null,
+        }),
+        yoloExportFinished: (state, action) => ({
+            ...state,
+            yoloExporting: false,
+            yoloExportResult: action.payload,
+        }),
     }
 })
 
-export const { startDetecting, setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, clearDetections, setModelPath, setDetectionClasses, setDetectionSize } = detectionsSlice.actions;
+export const { startDetecting, setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, clearDetections, setModelPath, setDetectionClasses, setDetectionSize, startYoloExport, yoloExportFinished } = detectionsSlice.actions;
 export default detectionsSlice.reducer;

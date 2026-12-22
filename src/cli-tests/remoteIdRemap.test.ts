@@ -8,8 +8,8 @@
 import crypto from "crypto"
 import os from "os"
 import path from "path"
-import { cacheNamesFor, newMediaId, remapItemId, remapThumbPath, storedToRelative } from "../../remote/idRemap"
-import { mediaIdFor } from "../../thumbnails/cache"
+import { cacheNamesFor, pathMd5Of, remapItemId, remapThumbPath, storedToRelative } from "../../remote/idRemap"
+import { pathMd5For } from "../../thumbnails/cache"
 import { setActiveFolder } from "../../DirectorioCache"
 
 const md5 = (s: string) => crypto.createHash("md5").update(s).digest("hex")
@@ -18,15 +18,15 @@ const REL = "fotos/2019/it's a b.jpg"
 const OLD = md5(`${ROOT}/${REL}`)
 const NEW = md5(REL)
 
-describe("newMediaId", () => {
-    it("is the id the app itself gives the file once the destination is opened", () => {
+describe("pathMd5Of", () => {
+    it("is the pathMd5 the app itself gives the file once the destination is opened", () => {
         const dest = path.join(os.tmpdir(), "remote-dest")
         setActiveFolder(dest)
-        expect(newMediaId(REL)).toBe(mediaIdFor(path.join(dest, ...REL.split("/"))))
+        expect(pathMd5Of(REL)).toBe(pathMd5For(path.join(dest, ...REL.split("/"))))
     })
     it("differs from the older CLI's id (MD5 of the absolute server path)", () => {
-        expect(newMediaId(REL)).toBe(NEW)
-        expect(newMediaId(REL)).not.toBe(OLD)
+        expect(pathMd5Of(REL)).toBe(NEW)
+        expect(pathMd5Of(REL)).not.toBe(OLD)
     })
 })
 

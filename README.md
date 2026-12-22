@@ -139,7 +139,10 @@ npm run deb64         # create a Debian installer
 "Load super recursive" without the GUI, for big libraries on a server. It
 writes the same per-folder database the GUI uses
 (`<mediaRoot>/tmp/hashIndex/index.db`), so opening the folder in the app
-afterwards shows the results. It never moves or deletes media.
+afterwards shows the results. It never deletes media. The only files it moves are
+exact duplicates (same content MD5) of a file it has already indexed: the new
+copy goes to `<mediaRoot>/tmp/R` (never overwriting, each move is logged) and the
+indexed file stays, exactly as when the app loads a folder.
 
 ```bash
 npm run build:electron

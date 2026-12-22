@@ -20,7 +20,7 @@ protocol.registerSchemesAsPrivileged([
 
 import os from 'os';
 import * as util from "./util";
-import { getActiveRoot, hasActiveFolder, moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
+import { getActiveRoot, getTmpRoot, hasActiveFolder, moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
 import * as duplicateFinder from "./compareImg/duplicateFinder";
 import * as compareImgStore from "./compareImg/HashStore";
 import * as dbImport from "./compareImg/dbImport";
@@ -31,12 +31,15 @@ import * as onnxDetector from "./objectDetection/onnxDetector";
 import * as MediaStore from "./mediaDb/MediaStore";
 import { createFolderSettingsSaver } from "./mediaDb/folderSettings";
 import { readMaloi, applyMaloi, splitClassNames, readDetectionSet, saveDetectionSet, type DetectionSet } from "./objectDetection/maloi";
+import { exportYoloDataset, parseYoloExportRequest, YOLO_EXPORT_FOLDER } from "./objectDetection/yoloExport";
 import * as superPipeline from "./pipeline/superPipeline";
 import * as pipelineRun from "./pipeline/PipelineRun";
 import * as ThumbnailService from "./thumbnails/ThumbnailService";
 import * as undoStack from "./undo/UndoStack";
 import * as sortMediaByKind from "./organize/sortMediaByKind";
-import { framePathFor, frameSetForMedia } from "./compareImg/videoFrames";
+import { frameSetForMedia } from "./compareImg/videoFrames";
+import type { IdChanges } from "./mediaDb/backfill";
+import { freeTarget } from "./mediaDb/duplicateMove";
 import type { DetectionBox, DetectMediaRef, DetectObjectsPayload, StreamMediaItem } from "./types/domain";
 import type { RemoteSource } from "./types/remote";
 import { registerRemoteIpc } from "./remote/ipc";
@@ -492,6 +495,7 @@ const guiSuperContext: superPipeline.SuperContext = {
         detectionProgress: (p) => mainWindow!.webContents.send("detectionProgress", p),
         detectionsComplete: (result) => mainWindow!.webContents.send("detectionsComplete", DETECTION_COMPLETE_PAYLOAD[result]),
         duplicates: (groups) => mainWindow!.webContents.send("duplicatesFound", groups),
+        idsChanged: (changes) => notifyIdsChanged(changes),
     },
 };
 
@@ -705,7 +709,7 @@ ipcMain.on("getMediaFrames", (event: IpcMainEvent, data: { medias?: DetectMediaR
             .map((media) => {
                 const state = mediaState.get(media.id);
                 if (!state) return null;
-                const frames = frameSetForMedia(state.localPath).map((f) => f.path);
+                const frames = frameSetForMedia(media.id).map((f) => f.path);
                 return frames.length > 0 ? { id: media.id, frames, frameBoxes: frameBoxesById.get(media.id) || {} } : null;
             })
             .filter((item): item is { id: string; frames: string[]; frameBoxes: Record<string, DetectionBox[]> } => item !== null);
@@ -786,6 +790,21 @@ const SUPER_BACKGROUND_KIND = "Load super background";
 // plain "Load recursive"), in which case streamingMedia sends straight through.
 let backgroundMediaBuffer: StreamMediaItem[] | null = null;
 
+// The hash pass can re-key a media (a file that was unreadable at scan time
+// gets its content id) or drop one (an exact duplicate, moved to tmp/R). Tiles
+// the renderer - or the background buffer - already holds follow along, so none
+// is left under an id the database no longer has.
+const notifyIdsChanged = (changes: IdChanges): void => {
+    const renamed = new Map(changes.renamed.map(c => [c.id, c.newId]));
+    const removed = new Set(changes.removed);
+    if (backgroundMediaBuffer) {
+        backgroundMediaBuffer = backgroundMediaBuffer
+            .filter(item => !removed.has(item.id))
+            .map(item => (renamed.has(item.id) ? { ...item, id: renamed.get(item.id) as string } : item));
+    }
+    mainWindow?.webContents.send("mediaIdsChanged", changes);
+};
+
 // Max items per "loadMedias" send when flushing the background buffer
 // ("loadMedias" appends in the renderer, so chunking is safe).
 const BACKGROUND_FLUSH_CHUNK = 500;
@@ -858,6 +877,20 @@ ipcMain.on("exportDatabase", async () => {
     } catch (error) {
         console.error("exportDatabase failed", error);
         mainWindow!.webContents.send("databaseExported", { success: false, error: (error as Error).message });
+    }
+});
+
+// Exports the renderer's loaded media and their boxes as a YOLO dataset into
+// <opened folder>/tmp/detection (objectDetection/yoloExport.ts). Copies files
+// only - no index.db access - so it doesn't need the rejectIfBusy lock.
+ipcMain.on("exportYoloDataset", async (event: IpcMainEvent, data: unknown) => {
+    try {
+        if (!hasActiveFolder()) throw new Error("Open a folder first");
+        const result = await exportYoloDataset(parseYoloExportRequest(data), path.join(getTmpRoot(), YOLO_EXPORT_FOLDER));
+        mainWindow!.webContents.send("yoloDatasetExported", result);
+    } catch (error) {
+        console.error("exportYoloDataset failed", error);
+        mainWindow!.webContents.send("yoloDatasetExported", { error: (error as Error).message });
     }
 });
 
@@ -947,6 +980,11 @@ const reportFileProcessed = (
     });
 };
 
+// Destinations promised to moves still in flight (they are async, so the disk
+// does not show them yet): two files of one batch with the same name must not
+// pick the same free name.
+const reservedMoveTargets = new Set<string>();
+
 const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileEntry[], batchId?: string): void => {
     if (process.env.FixFiles) {
         console.log("##MOVEFILE", dest, data.filter(f => f.checked === bol).map(f => f.path).join(","));
@@ -960,17 +998,28 @@ const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileE
         // <folder>/tmp/<dest>/<subfolder below the opened folder>/<file>, so
         // same-named files from different subfolders of a recursive load never
         // overwrite each other (family/2006/a.jpg -> tmp/L/family/2006/a.jpg).
-        const destination = moveTargetFor(fileGlobal as string, dest, media.path);
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        const report = (error?: NodeJS.ErrnoException | Error | null) =>
+        // Never onto an existing file (an auto-moved duplicate in tmp/R, a
+        // same-named file from an earlier move): "name (1).ext" instead.
+        let destination: string;
+        try {
+            destination = freeTarget(moveTargetFor(fileGlobal as string, dest, media.path), reservedMoveTargets);
+            fs.mkdirSync(path.dirname(destination), { recursive: true });
+        } catch (error) {
+            reportFileProcessed(media, onlyCopy, moveTargetFor(fileGlobal as string, dest, media.path), dest, batchId, error as Error);
+            return;
+        }
+        reservedMoveTargets.add(destination);
+        const report = (error?: NodeJS.ErrnoException | Error | null) => {
+            reservedMoveTargets.delete(destination);
             reportFileProcessed(media, onlyCopy, destination, dest, batchId, error);
+        };
 
         if (!fs.existsSync(media.path)) {
             report(new Error("Source file no longer exists"));
             return;
         }
         if (onlyCopy) {
-            fs.copyFile(media.path, destination, (err) => {
+            fs.copyFile(media.path, destination, fs.constants.COPYFILE_EXCL, (err) => {
                 report(err);
             });
         } else {
@@ -981,7 +1030,7 @@ const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileE
                     return;
                 }
                 // rename cannot cross volumes: fall back to copy + delete
-                fs.copyFile(media.path, destination, (copyErr) => {
+                fs.copyFile(media.path, destination, fs.constants.COPYFILE_EXCL, (copyErr) => {
                     if (copyErr) {
                         report(copyErr);
                         return;
@@ -1103,6 +1152,8 @@ const streamingMedia = (data: string[], root: string, complete: () => void): voi
         data,
         root,
         (mediaReady: StreamMediaItem[]) => {
+            // Empty batches are only the scan's keep-alive while it hashes.
+            if (mediaReady.length === 0 && !backgroundMediaBuffer) return;
             if (backgroundMediaBuffer) { bufferBackgroundMedia(backgroundMediaBuffer, mediaReady); return; }
             mainWindow!.webContents.send("loadMedias", mediaReady);
         },
@@ -1111,7 +1162,9 @@ const streamingMedia = (data: string[], root: string, complete: () => void): voi
             if (backgroundMediaBuffer) { bufferBackgroundMedia(backgroundMediaBuffer, [mediaLazy]); return; }
             mainWindow!.webContents.send("addOneMedia", mediaLazy);
         },
-        complete
+        complete,
+        {},
+        { onIdsChanged: notifyIdsChanged },
     );
 };
 
@@ -1133,8 +1186,9 @@ const zoomImg = async (zoom: number): Promise<void> => {
 
 // Folders inside <folder>/tmp that are not move destinations: L and R are the
 // renderer's built-in buttons (folders slice), the rest hold app data
-// (compareImg's hashIndex, video/thumbnail frames, electron-log's logs).
-const SYSTEM_TMP_FOLDERS = new Set(["L", "R", "frames", "hashIndex", "logs"]);
+// (compareImg's hashIndex, video/thumbnail frames, electron-log's logs, the
+// exported YOLO dataset).
+const SYSTEM_TMP_FOLDERS = new Set(["L", "R", "frames", "hashIndex", "logs", YOLO_EXPORT_FOLDER]);
 
 // One button per destination folder moveFile created in <folder>/tmp.
 const loadFolders = async (): Promise<void> => {

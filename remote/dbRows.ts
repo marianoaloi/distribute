@@ -1,9 +1,9 @@
-import { newMediaId, remapItemId, remapThumbPath } from "./idRemap";
+import { pathMd5Of, remapItemId, remapThumbPath } from "./idRemap";
 import type { VerifiedFile } from "./transfer";
 
 // PURE row transforms of the database import: a server row (any CLI
-// version: absolute paths, ids hashed from them) becomes a destination row
-// (relative paths, ids hashed from the relative path).
+// version: absolute paths, ids hashed from them or from the content) becomes
+// a destination row (relative paths, id = MD5 of the verified bytes).
 
 export type Row = Record<string, unknown>;
 
@@ -18,6 +18,7 @@ export interface DestMediaRow {
     size: number;
     mtimeMs: number;
     contentMd5: string | null;
+    pathMd5: string;
     hasAudio: number;
     thumbPath: string | null;
 }
@@ -33,14 +34,16 @@ const ownThumb = (thumb: string | null, oldId: string, newId: string): string | 
 };
 
 // size and mtimeMs are the LOCAL file's: the app trusts a cached row only
-// when both equal the file's own (util.ts). serverRoot is accepted so the
-// path columns of an old row can be read relative to it.
+// when both equal the file's own (util.ts). The id and contentMd5 are the MD5
+// of the bytes verified after the transfer, never the server row's column
+// (it may be stale or missing). serverRoot is accepted so the path columns
+// of an old row can be read relative to it.
 export const transformMedia = (
     serverRow: ServerMediaRow | null, file: VerifiedFile, serverRoot: string,
 ): { row: DestMediaRow; oldId: string; newId: string; warnings: string[] } => {
     void serverRoot;
     const oldId = serverRow?.id ?? file.memberIds[0] ?? "";
-    const newId = newMediaId(file.relPath);
+    const newId = file.md5;
     const warnings: string[] = [];
     if (serverRow && serverRow.thumbPath && !ownThumb(str(serverRow.thumbPath), oldId, newId)) {
         warnings.push("A thumbnail path that does not belong to its media was ignored.");
@@ -53,7 +56,8 @@ export const transformMedia = (
         kind: str(serverRow?.kind) ?? file.kind,
         size: file.size,
         mtimeMs: file.localMtimeMs,
-        contentMd5: str(serverRow?.contentMd5) ?? file.contentMd5,
+        contentMd5: file.md5,
+        pathMd5: pathMd5Of(file.relPath),
         hasAudio: typeof serverRow?.hasAudio === "number" ? serverRow.hasAudio : file.hasAudio ? 1 : 0,
         thumbPath: ownThumb(str(serverRow?.thumbPath), oldId, newId),
     };

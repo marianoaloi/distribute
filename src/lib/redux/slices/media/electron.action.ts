@@ -1,11 +1,11 @@
-import { addListinActualArray, addOnceMedia, confirmFileMoved, confirmFileUnmoved, orderByFolder, orderByName, orderBySize, orderBySizeInverted, orderByType, populateArray, purgeArray, updateArrayItem } from './media.reduce';
+import { addListinActualArray, addOnceMedia, applyMediaIdChanges, confirmFileMoved, confirmFileUnmoved, orderByFolder, orderByName, orderBySize, orderBySizeInverted, orderByType, populateArray, purgeArray, updateArrayItem } from './media.reduce';
 import { example } from './populateExample';
 import { Media } from '../../../../entity/Media';
 import { addFolder, resetFolders } from '../folders';
 import { applyFolderSettings, mediaLoadComplete, mediaLoadStart, zoomIn, zoomOut } from '../configurations';
 import { sanitizeFolderSettings } from '../configurations/folderSettings';
 import { DuplicateAlgorithm, setDuplicateAlgorithm, setDuplicateGroups, indexRebuildFinished, setIndexRebuildProgress, databaseExportFinished, databaseImportFinished, setMediaFrames, setMatchedFrames, MatchedFramesReply } from '../duplicates';
-import { setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, setModelPath, setDetectionClasses, setDetectionSize, DetectionGroup } from '../detections';
+import { setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, setModelPath, setDetectionClasses, setDetectionSize, yoloExportFinished, DetectionGroup, YoloExportResult } from '../detections';
 import { setPipelineProgress, pipelineFinished, pipelineRejected, PipelineSnapshot } from '../pipeline';
 import { setUndoAvailable, undoFinished, sortByKindFinished, UndoSkipped, SortByKindResult } from '../undo';
 import { REMOTE_CHANNELS, registerRemoteListeners } from '../remote';
@@ -28,7 +28,7 @@ export const ElectronConnection = () => {
 
     return (dispatch: any, getState: () => any) => {
         if (ipcRender) {
-            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'matchedFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'undoAvailable', 'undoFinished', 'sortByKindFinished', 'folderSettingsLoaded'];
+            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'yoloDatasetExported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'matchedFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'mediaIdsChanged', 'undoAvailable', 'undoFinished', 'sortByKindFinished', 'folderSettingsLoaded'];
             [...channels, ...REMOTE_CHANNELS].forEach(ch => ipcRender.removeAllListeners(ch));
             registerRemoteListeners(dispatch);
 
@@ -81,6 +81,13 @@ export const ElectronConnection = () => {
             ipcRender.on('fileUnmoved', (e: any, result: { id: string, newId?: string, path?: string }) => {
                 dispatch(confirmFileUnmoved(result))
                 if (result.newId) dispatch(rekeyDetections({ id: result.id, newId: result.newId }))
+            })
+            // The background hash pass re-keyed or dropped media (a file that was
+            // unreadable during the scan got its content id, or turned out to be
+            // an exact duplicate moved to tmp/R): follow the new ids.
+            ipcRender.on('mediaIdsChanged', (e: any, changes: { renamed: { id: string, newId: string }[], removed: string[] }) => {
+                dispatch(applyMediaIdChanges(changes))
+                changes.renamed.forEach(c => dispatch(rekeyDetections({ id: c.id, newId: c.newId })))
             })
             ipcRender.on('undoAvailable', (e: any, result: { canUndo: boolean, label: string }) => {
                 dispatch(setUndoAvailable(result))
@@ -175,6 +182,9 @@ export const ElectronConnection = () => {
                     error: result.canceled ? null : (result.success ? null : (result.error || 'Export failed')),
                     path: result.success ? result.path : undefined,
                 }))
+            })
+            ipcRender.on('yoloDatasetExported', (e: any, result: YoloExportResult) => {
+                dispatch(yoloExportFinished(result))
             })
             ipcRender.on('mediaFramesFound', (e: any, result: { items: { id: string, frames: string[] }[] }) => {
                 dispatch(setMediaFrames(result))

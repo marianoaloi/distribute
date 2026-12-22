@@ -14,7 +14,8 @@ export const moveSync = (from: string, to: string): void => {
         fs.renameSync(from, to);
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-        fs.copyFileSync(from, to);
+        // COPYFILE_EXCL: never overwrite a file that appeared at the target.
+        fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
         fs.unlinkSync(from);
     }
 };

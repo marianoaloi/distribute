@@ -81,7 +81,7 @@ export const makeScenario = (spec: { media: MediaSpec[]; groups: GroupSpec[]; se
         raw.prepare("INSERT INTO model_path (id, path, updatedAt) VALUES (7, '/models/yolo26.onnx', 1)").run()
         raw.prepare("INSERT INTO detection_class (classId, name, updatedAt) VALUES (0, 'cat', 1), (1, 'dog', 1)").run()
         raw.prepare("INSERT INTO detection_group (position, name, expr) VALUES (0, 'pets', '0 || 1'), (1, 'stale', '7')").run()
-        for (const m of spec.media) addServerMedia(raw, m.rel, { video: m.video, classId: m.classId })
+        for (const m of spec.media) addServerMedia(raw, m.rel, { video: m.video, classId: m.classId, contentMd5: md5(contentOf(m)) })
         raw.close()
         server.addFile(`${ROOT}/tmp/hashIndex/index.db`, fs.readFileSync(file), MTIME)
         fs.copyFileSync(file, localDb)

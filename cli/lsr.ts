@@ -2,7 +2,9 @@
 //   ELECTRON_RUN_AS_NODE=1 electron electron-dist/cli/lsr.js --root <dir> --maloi <file> [--stages ...]
 // Runs scan -> hash -> index -> detect -> duplicates -> extraDups -> report
 // against <root>, writing the same per-folder index.db the GUI reads, a
-// decision report and a run log under <root>/tmp/. Never moves or deletes media. See cli/args.ts's USAGE.
+// decision report and a run log under <root>/tmp/. Never deletes media; the only
+// files it moves are exact (same content MD5) duplicates of an already indexed
+// file, to <root>/tmp/R - same as the GUI. See cli/args.ts's USAGE.
 //
 // Only the pure CLI modules are imported up front: everything that loads a
 // native addon (better-sqlite3 is built for Electron's ABI) is imported after

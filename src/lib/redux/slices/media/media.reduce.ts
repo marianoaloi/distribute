@@ -88,8 +88,8 @@ const itemsSlice = createSlice({
         //
         // The kind-folder sort also sends this, with newId and path: the file
         // now lives at a new localPath and media ids are md5(path), so the
-        // tile is re-keyed and re-pointed rather than just un-hidden. A
-        // video's media is its thumbnail, which stays valid, so only an image
+        // now lives at a new localPath (the id is its content and stays the
+        // same, so newId equals id) and the tile is re-pointed rather than just un-hidden. A
         // (whose media IS its path) follows the file.
         confirmFileUnmoved: (state, action) => ({
             ...state,
@@ -108,6 +108,24 @@ const itemsSlice = createSlice({
                     : media
             )
         }),
+
+        // The main process re-keyed some media ids (a file hashed late) or
+        // dropped some (exact duplicates it moved to tmp/R). A tile that would
+        // get an id another tile already has is the same media: kept once.
+        applyMediaIdChanges: (state, action: { payload: { renamed: { id: string, newId: string }[], removed: string[] } }) => {
+            const removed = new Set(action.payload.removed)
+            const renamed = new Map(action.payload.renamed.map(c => [c.id, c.newId]))
+            const present = new Set(state.medias.filter(m => !renamed.has(m.id)).map(m => m.id))
+            state.medias = state.medias.filter(m => {
+                if (removed.has(m.id)) return false
+                const newId = renamed.get(m.id)
+                if (newId === undefined) return true
+                if (present.has(newId)) return false
+                present.add(newId)
+                m.id = newId
+                return true
+            })
+        },
 
         orderByName:(state) => {
             state.medias.sort((a:Media,b:Media) => a.filename.localeCompare(b.filename))
@@ -148,7 +166,7 @@ export const mediasApi = createApi({
 }); 
 
 
-export const { populateArray, updateArrayItem, updateManyArrayItem, confirmFileMoved, confirmFileUnmoved, addOnceMedia , addListinActualArray, purgeArray ,orderByName, orderBySize, orderBySizeInverted, orderByFolder, orderByType} = itemsSlice.actions;
+export const { populateArray, updateArrayItem, updateManyArrayItem, confirmFileMoved, confirmFileUnmoved, applyMediaIdChanges, addOnceMedia , addListinActualArray, purgeArray ,orderByName, orderBySize, orderBySizeInverted, orderByFolder, orderByType} = itemsSlice.actions;
 export default itemsSlice.reducer;
 
 // Export hooks for usage in functional components, which are

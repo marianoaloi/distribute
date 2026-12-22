@@ -3,6 +3,7 @@ import path from "path";
 import { createHash, randomUUID } from "crypto";
 import Database from "better-sqlite3";
 import { createSchema } from "../compareImg/HashStore";
+import { realLocalFiles } from "./destFiles";
 import { importIntoDest } from "./dbImport";
 import { destPathFor } from "./pathMap";
 import type { FetchPlannerDeps } from "./fetchPlanner";
@@ -42,11 +43,14 @@ const readDestDbState = (dbPath: string): DestDbState | null => {
         db = new Database(dbPath, { readonly: true, fileMustExist: true });
         const has = (t: string): boolean => !!db!.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
         const hasRows = ["media", "items"].some(t => has(t) && !!db!.prepare(`SELECT 1 FROM ${t} LIMIT 1`).get());
-        const row = has("folder_meta") ? db.prepare("SELECT value FROM folder_meta WHERE key = 'pathFormat'").get() as { value: string | null } | undefined : undefined;
-        return { userVersion: db.pragma("user_version", { simple: true }) as number, hasRows, pathFormat: row?.value ?? null };
+        const meta = (key: string): string | null => {
+            const row = has("folder_meta") ? db!.prepare("SELECT value FROM folder_meta WHERE key = ?").get(key) as { value: string | null } | undefined : undefined;
+            return row?.value ?? null;
+        };
+        return { userVersion: db.pragma("user_version", { simple: true }) as number, hasRows, pathFormat: meta("pathFormat"), idFormat: meta("idFormat") };
     } catch {
         // An unreadable index is treated as holding rows of an unknown format.
-        return { userVersion: -1, hasRows: true, pathFormat: null };
+        return { userVersion: -1, hasRows: true, pathFormat: null, idFormat: null };
     } finally {
         db?.close();
     }
@@ -91,7 +95,7 @@ export const realRunDeps = (connect: SessionFactory, releaseActiveDb: (destRoot:
             return importIntoDest({
                 server: args.server, dest: wrapDatabase(raw), ensureSchema: () => createSchema(raw),
                 files: args.files, serverRoot: args.serverRoot, destRoot: args.destRoot, now: Date.now,
-                algorithm: args.algorithm, groups: args.groups,
+                algorithm: args.algorithm, groups: args.groups, local: realLocalFiles(args.destRoot, raw),
                 localStat: (rel) => {
                     const st = fs.statSync(destPathFor(args.destRoot, rel) ?? rel);
                     return { size: st.size, mtimeMs: st.mtimeMs };

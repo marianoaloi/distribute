@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { getDbDir, getDbPath } from "./cache";
 import { createMediaSchema } from "../mediaDb/mediaSchema";
 import { migrateToRelativePaths } from "../mediaDb/relativePaths";
+import { migrateToContentIds } from "../mediaDb/contentIdMigration";
 import { fromStoredPath } from "../DirectorioCache";
 import { blurMd5For } from "./pixelHash";
 import { BLUR_FRAME_SECOND_TOLERANCE, BLUR_LENGTH_TOLERANCE, BLUR_MIN_SAME_FRAMES, OBJECT_IOU_MIN } from "./duplicateMath";
@@ -260,8 +261,17 @@ export const useReadOnlyConnection = (): Database.Database => {
 export const ensureReady = (): void => {
     if (db) return;
     db = openDb();
-    createSchema(db);
-    migrateToRelativePaths(db);
+    try {
+        createSchema(db);
+        migrateToRelativePaths(db);
+        // After the relative-path conversion, which still needs path-derived ids.
+        migrateToContentIds(db);
+    } catch (error) {
+        // Never keep a half-converted index open: the app must not run with
+        // a mix of path ids and content ids.
+        closeConnection();
+        throw error;
+    }
     verifyIntegrity();
 };
 

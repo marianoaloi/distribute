@@ -27,8 +27,8 @@ export const createMediaSchema = (database: Database.Database): void => {
     // localPath is deliberately never rewritten by a move, so the origin
     // survives to be moved back to. The one exception is the kind-folder sort
     // (organize/sortMediaByKind.ts): it makes the new location the home, via
-    // MediaStore.relocateMedia - localPath and id change, futurePosition is
-    // cleared, and there is no undo. movedAt/moveBatchId record when, and as
+    // MediaStore.relocateMedia - localPath (and pathMd5) change, futurePosition
+    // is cleared, and there is no undo. movedAt/moveBatchId record when, and as
     // part of which single user action (one click can move two groups - see
     // folder.tsx's split move), purely so a future "revert that batch" can be
     // a plain query; the live undo stack is in-memory (undo/UndoStack.ts).
@@ -36,6 +36,7 @@ export const createMediaSchema = (database: Database.Database): void => {
         CREATE TABLE IF NOT EXISTS media (
             id             TEXT PRIMARY KEY,
             localPath      TEXT NOT NULL,
+            pathMd5        TEXT,
             filename       TEXT NOT NULL,
             mime           TEXT,
             kind           TEXT NOT NULL,
@@ -53,18 +54,33 @@ export const createMediaSchema = (database: Database.Database): void => {
     // localPath, futurePosition and thumbPath are stored relative to the
     // opened folder (DirectorioCache's toStoredPath) - see relativePaths.ts
     // for the one-time conversion of databases that predate that.
-    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_media_localPath ON media(localPath);");
-    database.exec("CREATE INDEX IF NOT EXISTS idx_media_contentMd5 ON media(contentMd5);");
+    //
+    // id is the MD5 of the file's CONTENT (contentMd5 NOT NULL => id =
+    // contentMd5); a file whose content could not be read yet has contentMd5
+    // NULL and the provisional id = pathMd5 (mediaDb/mediaIdentity.ts).
+    // pathMd5 is the MD5 of the STORED localPath, written together with it.
+    //
+    // A path is owned by one row at most - but only a row that is still AT its
+    // path: a filed media (futurePosition set) is elsewhere, and a new file may
+    // now take the path it came from. Hence the PARTIAL unique index, and the
+    // pathMd5 lookup index that is partial the same way.
     // CREATE TABLE IF NOT EXISTS is a no-op on a table that predates these
-    // three columns, so an existing index.db only picks them up here.
+    // columns, so an existing index.db only picks them up here.
     ensureColumn(database, "media", "futurePosition", "TEXT");
     ensureColumn(database, "media", "movedAt", "INTEGER");
     ensureColumn(database, "media", "moveBatchId", "TEXT");
+    ensureColumn(database, "media", "pathMd5", "TEXT");
+    database.exec("DROP INDEX IF EXISTS idx_media_localPath;");
+    database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_media_localPath_unfiled ON media(localPath) WHERE futurePosition IS NULL;");
+    database.exec("CREATE INDEX IF NOT EXISTS idx_media_pathMd5_unfiled ON media(pathMd5) WHERE futurePosition IS NULL;");
+    database.exec("CREATE INDEX IF NOT EXISTS idx_media_futurePosition ON media(futurePosition) WHERE futurePosition IS NOT NULL;");
+    database.exec("CREATE INDEX IF NOT EXISTS idx_media_contentMd5 ON media(contentMd5);");
 
     // Facts about the database itself rather than about any media:
     // rootPath (the absolute folder the stored paths were last relative to,
     // so dbImport can resolve an exported copy's paths) and pathFormat
-    // (whether the relative-path conversion has run) - see relativePaths.ts.
+    // (whether the relative-path conversion has run - see relativePaths.ts) and
+    // idFormat ("content" once media ids are content MD5s - contentIdMigration.ts).
     // Also uiSettings: the folder's UI settings as JSON (folderSettings.ts).
     database.exec(`
         CREATE TABLE IF NOT EXISTS folder_meta (

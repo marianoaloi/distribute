@@ -30,8 +30,10 @@ export const USAGE = `Usage:
 
 Headless "Load super recursive": scans <mediaRoot> recursively and fills the
 same per-folder database the GUI uses (<mediaRoot>/tmp/hashIndex/index.db).
-Never moves or deletes media. Safe to interrupt and re-run: finished work is
-skipped on the next run.
+Never deletes media. The only files it moves are exact duplicates (same content
+MD5) of a file already indexed: the new copy goes to <mediaRoot>/tmp/R (never
+overwriting) and is logged; the indexed file stays. Safe to interrupt and
+re-run: finished work is skipped on the next run.
 
 Options:
   --root <dir>        Media folder to process (required).

@@ -71,7 +71,15 @@ const toMedia = (row: Record<string, unknown>, serverRoot: string): DbMedia | nu
 
 // The media stored under a path, relative (current format) or absolute (older CLI).
 export const findMediaByPath = (db: SqlDb, serverRoot: string, relPath: string): DbMedia | null => {
-    const row = db.prepare(`SELECT ${MEDIA_COLUMNS} FROM media WHERE localPath IN (?, ?) LIMIT 1`).get(relPath, `${serverRoot}/${relPath}`);
+    const paths = [relPath, `${serverRoot}/${relPath}`];
+    const sql = (extra: string): string => `SELECT ${MEDIA_COLUMNS} FROM media WHERE localPath IN (?, ?)${extra} LIMIT 1`;
+    let row: Record<string, unknown> | undefined;
+    try {
+        // The row AT the path first: a filed row only names the path it came from.
+        row = db.prepare(sql(" AND futurePosition IS NULL")).get(...paths);
+    } catch { /* an older server db has no futurePosition: every row is at its path */ }
+    // A filed row (or an older db) is still findable by its origin path.
+    row ??= db.prepare(sql("")).get(...paths);
     return row ? toMedia(row, serverRoot) : null;
 };
 

@@ -7,15 +7,20 @@ import Database from "better-sqlite3"
 import { createSchema } from "../../compareImg/HashStore"
 import { wrapDatabase } from "../../remote/sqlAdapters"
 import { markVerified } from "../../remote/transfer"
+import type { LocalFiles } from "../../remote/contentIdentity"
 import type { VerifiedFile } from "../../remote/transfer"
 
 export const ROOT = "/opt/huge/maloi"
 export const DEST = "C:\\remote-dest"
 export const POSITIONS = ["start10s", "end10s", "pct50", "pct10"]
 export const md5 = (s: string) => crypto.createHash("md5").update(s).digest("hex")
-export type Format = "absolute" | "relative"
-export const serverIdOf = (rel: string, format: Format = "absolute") => (format === "absolute" ? md5(`${ROOT}/${rel}`) : md5(rel))
-export const newIdOf = (rel: string) => md5(rel)
+// Server id formats: md5 of the absolute path (oldest CLI), of the relative path, or of the content (current CLI).
+export type Format = "absolute" | "relative" | "content"
+export const contentMd5Of = (rel: string) => md5(`content of ${rel}`)
+export const serverIdOf = (rel: string, format: Format = "absolute") =>
+    (format === "absolute" ? md5(`${ROOT}/${rel}`) : format === "relative" ? md5(rel) : contentMd5Of(rel))
+// The destination id: the MD5 of the verified bytes (verifiedOf's md5).
+export const newIdOf = (rel: string) => contentMd5Of(rel)
 
 // The real server DB (older CLI): user_version 2, no folder_meta, no
 // detection_focus/unfocus, absolute localPath/thumbPath, ids md5(absolute).
@@ -30,7 +35,7 @@ export const makeServerDb = (o: { userVersion?: number } = {}) => {
     return { raw, db: wrapDatabase(raw as never) }
 }
 
-export interface ServerMediaOpts { video?: boolean; format?: Format; classId?: number; thumbPath?: string | null }
+export interface ServerMediaOpts { video?: boolean; format?: Format; classId?: number; thumbPath?: string | null; contentMd5?: string | null }
 
 export const addServerMedia = (raw: Database.Database, rel: string, o: ServerMediaOpts = {}) => {
     const format = o.format ?? "absolute"
@@ -38,10 +43,11 @@ export const addServerMedia = (raw: Database.Database, rel: string, o: ServerMed
     const abs = `${ROOT}/${rel}`
     const thumb = o.thumbPath !== undefined ? o.thumbPath
         : o.video ? (format === "absolute" ? `${ROOT}/tmp/frames/${id}_end10s.jpg` : `tmp/frames/${id}_end10s.jpg`) : null
+    const content = o.contentMd5 !== undefined ? o.contentMd5 : contentMd5Of(rel)
     raw.prepare(`INSERT INTO media (id, localPath, filename, mime, kind, size, mtimeMs, contentMd5, hasAudio, thumbPath, updatedAt)
                  VALUES (?, ?, ?, ?, ?, 999999, 1, ?, ?, ?, 1)`)
         .run(id, format === "absolute" ? abs : rel, rel.split("/").pop(), o.video ? "video/mp4" : "image/jpeg", o.video ? "video" : "image",
-            md5(`content of ${rel}`), o.video ? 1 : 0, thumb)
+            content, o.video ? 1 : 0, thumb)
     const itemIds = o.video ? POSITIONS.map(p => `${id}_${p}`) : [id]
     itemIds.forEach((itemId, i) => {
         const pos = o.video ? POSITIONS[i] : ""
@@ -66,8 +72,40 @@ export const makeDestDb = (setup?: (raw: Database.Database) => void) => {
 // A destination that the app already opened (schema + relative format).
 export const makeOpenedDestDb = () => makeDestDb(raw => {
     createSchema(raw as never)
-    raw.prepare("INSERT INTO folder_meta (key, value) VALUES ('rootPath', ?), ('pathFormat', 'relative')").run(DEST)
+    raw.prepare("INSERT INTO folder_meta (key, value) VALUES ('rootPath', ?), ('pathFormat', 'relative'), ('idFormat', 'content')").run(DEST)
 })
+
+export interface FakeLocal extends LocalFiles { moved: string[]; renamedFrames: Array<Map<string, string>> }
+
+// The destination's disk as the identity decisions see it: `onDisk` are the
+// stored paths that exist, `changed` those whose bytes are no longer the
+// indexed ones, `failMoves` makes every move fail. rekey is a minimal
+// stand-in for mediaDb/rekeyMedia (media, media_item, items, detections).
+export const fakeLocal = (o: { onDisk?: string[]; changed?: string[]; failMoves?: boolean } = {}): FakeLocal => {
+    const onDisk = new Set(o.onDisk ?? [])
+    const fake: FakeLocal = {
+        moved: [], renamedFrames: [],
+        exists: (rel) => onDisk.has(rel),
+        same: (a, b) => a === b || a.toLowerCase() === b.toLowerCase(),
+        holds: (rel) => !(o.changed ?? []).includes(rel),
+        moveDuplicate: (rel) => {
+            if (o.failMoves) return null
+            fake.moved.push(rel)
+            return `${DEST}\\tmp\\R\\${rel.split("/").join("\\")}`
+        },
+        rekey: (db, oldId, newId) => {
+            const tail = (c: string) => `? || substr(${c}, ?)`
+            const n = oldId.length + 1
+            db.prepare(`UPDATE media_item SET mediaId = ?, itemId = ${tail("itemId")} WHERE mediaId = ?`).run(newId, newId, n, oldId)
+            db.prepare(`UPDATE item_detection SET itemId = ${tail("itemId")} WHERE itemId LIKE ?`).run(newId, n, `${oldId}%`)
+            db.prepare(`UPDATE item_detection_state SET itemId = ${tail("itemId")} WHERE itemId LIKE ?`).run(newId, n, `${oldId}%`)
+            db.prepare(`UPDATE items SET id = ${tail("id")} WHERE id LIKE ?`).run(newId, n, `${oldId}%`)
+            db.prepare("UPDATE media SET id = ? WHERE id = ?").run(newId, oldId)
+        },
+        renameFrames: (m) => { fake.renamedFrames.push(m) },
+    }
+    return fake
+}
 
 export const verifiedOf = (rel: string, o: { format?: Format; size?: number; video?: boolean } = {}): VerifiedFile => markVerified({
     serverPath: `${ROOT}/${rel}`, relPath: rel, memberIds: [serverIdOf(rel, o.format)], size: o.size ?? 1000, mtimeSec: 1_700_000_000,

@@ -223,6 +223,23 @@ const liveSession = async (run: Run, session: RemoteSession): Promise<RemoteSess
     }
 };
 
+// A server original may go only when a verified copy is confirmed where the
+// import left it: at its own path (indexed), or, for a file whose content
+// the folder already held, at the tmp/R copy. A copy that could not be moved
+// there is unindexed and never counts.
+const splitByFinalCopy = (run: Run): { safe: VerifiedFile[]; refused: RemoteSkip[] } => {
+    const placements = new Map((run.imported?.placements ?? []).map(p => [p.serverPath, p]));
+    const safe: VerifiedFile[] = [];
+    const refused: RemoteSkip[] = [];
+    for (const v of run.verified) {
+        const p = placements.get(v.serverPath);
+        const finalPath = p?.kind === "duplicate" ? p.movedTo : v.localPath;
+        if (finalPath !== null && run.deps.fsx.statSize(finalPath) === v.size) safe.push(v);
+        else refused.push({ relPath: v.relPath, reason: "delete-refused", detail: "no verified copy at its final location in the destination" });
+    }
+    return { safe, refused };
+};
+
 const IGNORED_KEPT = ["cancelled", "the LSR CLI started on the server"];
 
 const cleanup = async (run: Run, session: RemoteSession, cache: CacheCopyResult | null, sessions: RemoteSession[]): Promise<void> => {
@@ -234,7 +251,9 @@ const cleanup = async (run: Run, session: RemoteSession, cache: CacheCopyResult 
     const root = run.plan.serverRoot;
     const lockCheck = async (): Promise<boolean> => (await checkLock(live, root)).state !== "busy";
     if (!(await lockCheck())) { run.notes.push("Originals kept: the LSR CLI started on the server."); return; }
-    const out = await deleteVerified(live, root, new Set(run.plan.files.map(f => f.serverPath)), run.verified,
+    const { safe, refused } = splitByFinalCopy(run);
+    for (const r of refused) run.record(r);
+    const out = await deleteVerified(live, root, new Set(run.plan.files.map(f => f.serverPath)), safe,
         { signal: run.cancel, lockCheck, onEach: () => run.step() });
     run.deleted = out.deleted.length;
     run.gone = out.alreadyGone;

@@ -223,6 +223,17 @@ describe("buildPlan refusals", () => {
         expect((await scn.plan({ destFolder: missing })).plan.files).toBe(2)
         expect(fs.existsSync(missing)).toBe(false)
     })
+    it("an existing destination index whose ids are still hashed from the paths (no idFormat) is refused", async () => {
+        const dir = path.join(scn.dest, "tmp", "hashIndex")
+        fs.mkdirSync(dir, { recursive: true })
+        const db = new Database(path.join(dir, "index.db"))
+        db.exec("CREATE TABLE media (id TEXT PRIMARY KEY, localPath TEXT)")
+        db.exec("INSERT INTO media VALUES ('x', 'x.jpg')")
+        db.pragma("user_version = 2")
+        db.exec("CREATE TABLE folder_meta (key TEXT PRIMARY KEY, value TEXT); INSERT INTO folder_meta VALUES ('pathFormat', 'relative')")
+        db.close()
+        expect((await failure(scn.plan())).code).toBe("dest-db-format")
+    })
     it.each([[1, "relative"], [2, null], [0, "relative"]])("an existing destination index with rows, user_version %p and pathFormat %p is refused", async (uv, pf) => {
         const dir = path.join(scn.dest, "tmp", "hashIndex")
         fs.mkdirSync(dir, { recursive: true })

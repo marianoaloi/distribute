@@ -1,15 +1,23 @@
 import fs from "fs";
 import { fileMd5, FILE_HASH_CONCURRENCY } from "../hashing/fileHash";
+import * as HashStore from "../compareImg/HashStore";
 import * as MediaStore from "./MediaStore";
 import { inTransaction } from "./mediaPages";
+import { resolveIdentity } from "./mediaIdentity";
+import { rekeyMedia, renameFrameFiles } from "./rekeyMedia";
 import * as inFlight from "../system/inFlight";
 import { pushCapped } from "../system/failedPaths";
+import type { MediaMissingMd5Row } from "../types/domain";
 
 const BATCH_SIZE = 200;
 
-// Fire-and-forget pass that fills in media.contentMd5 for rows that don't
-// have it yet, off the folder-load critical path. Every file is hashed
-// exactly once, ever - later loads just read the memoised value.
+// Fire-and-forget pass over the PROVISIONAL rows (contentMd5 NULL, id = the
+// path MD5): files that could not be read when they were scanned, and rows
+// from an older database not hashed yet. Each is hashed, then asked of
+// mediaIdentity.resolveIdentity what it is now - so a row can get its content
+// id, merge into a media already indexed, or disappear because its file was an
+// exact duplicate and was moved to tmp/R. Every file is hashed once; later loads
+// find it by content.
 // onProgress (attempted, total) - total is snapshotted once up front (see
 // MediaStore.countMediaMissingContentMd5); attempted counts every row this
 // pass touches, success or failure, so a caller tracking a progress bar
@@ -17,6 +25,8 @@ const BATCH_SIZE = 200;
 // instead of stalling on rows that fail to hash.
 // shouldStop is polled between batches: the batch in flight finishes (and is
 // written) first, and the next pass resumes from the rows still NULL.
+// onIdsChanged is told, per batch, which ids no longer exist (re-keyed or
+// merged) so a caller holding them in memory can follow.
 // Resolves the pass's outcome counts; ok is false when the pass itself
 // aborted (a DB failure, not a per-file one). Fire-and-forget callers ignore
 // it, the LSR "hash" stage does not.
@@ -27,13 +37,57 @@ export interface BackfillResult {
     failed: number;
     // The file is gone (moved/deleted since it was scanned) - not a failure.
     missing: number;
+    // Exact duplicates found while hashing and moved to tmp/R.
+    duplicatesMoved: number;
     // The first FAILED_PATHS_CAP files that failed.
     failedPaths: string[];
 }
 
+export interface IdChanges {
+    renamed: Array<{ id: string; newId: string }>;
+    removed: string[];
+}
 
-export const backfillContentMd5 = async (onProgress?: (attempted: number, total: number) => void, shouldStop?: () => boolean): Promise<BackfillResult> => {
-    const result: BackfillResult = { ok: true, hashed: 0, failed: 0, missing: 0, failedPaths: [] };
+interface Hashed { row: MediaMissingMd5Row; md5: string; size: number; mtimeMs: number }
+
+// A provisional row whose file sits where the user filed it: it owns no path,
+// so only its id changes (merging into the row of that content when there is one).
+const rekeyFiled = (row: MediaMissingMd5Row, md5: string, changes: IdChanges): void => {
+    const merged = inTransaction(() => {
+        const existing = MediaStore.findMediaByIds([md5]).has(md5);
+        rekeyMedia(HashStore.getDb(), row.id, md5);
+        if (!existing) MediaStore.setContentMd5(md5, md5);
+        return existing;
+    });
+    renameFrameFiles(new Map([[row.id, md5]]));
+    if (merged) changes.removed.push(row.id); else changes.renamed.push({ id: row.id, newId: md5 });
+};
+
+// One hashed row, decided and written. Returns whether it counts as hashed.
+const settle = (item: Hashed, result: BackfillResult, changes: IdChanges): boolean => {
+    const { row, md5 } = item;
+    if (row.futurePosition) { rekeyFiled(row, md5, changes); return true; }
+    const identity = resolveIdentity(row.localPath, { size: item.size, mtimeMs: item.mtimeMs }, md5);
+    if (identity.action === "duplicate") {
+        if (identity.movedTo) {
+            result.duplicatesMoved++;
+            // The provisional row stood for the file that was just moved away.
+            inTransaction(() => rekeyMedia(HashStore.getDb(), row.id, md5));
+            renameFrameFiles(new Map([[row.id, md5]]));
+            changes.removed.push(row.id);
+        }
+        return identity.movedTo !== null;
+    }
+    if (identity.id !== row.id) changes.renamed.push({ id: row.id, newId: identity.id });
+    return true;
+};
+
+export const backfillContentMd5 = async (
+    onProgress?: (attempted: number, total: number) => void,
+    shouldStop?: () => boolean,
+    onIdsChanged?: (changes: IdChanges) => void,
+): Promise<BackfillResult> => {
+    const result: BackfillResult = { ok: true, hashed: 0, failed: 0, missing: 0, duplicatesMoved: 0, failedPaths: [] };
     const fail = (filePath: string): void => {
         result.failed++;
         pushCapped(result.failedPaths, filePath);
@@ -53,21 +107,22 @@ export const backfillContentMd5 = async (onProgress?: (attempted: number, total:
             if (batch.length === 0) break;
             afterRowid = batch[batch.length - 1].rowid;
 
-            // Hashes are collected and written in one transaction per batch:
-            // one commit instead of one per row.
-            const hashed: Array<[string, string, string]> = [];
+            // Files are hashed concurrently; the decisions about them are made
+            // afterwards, one at a time, so they see each other's changes.
+            const hashed: Hashed[] = [];
             let cursor = 0;
             const runWorker = async (): Promise<void> => {
                 while (cursor < batch.length) {
                     const row = batch[cursor++];
                     try {
-                        const contentMd5 = await inFlight.track(row.localPath, () => fileMd5(row.localPath));
-                        if (contentMd5) hashed.push([row.id, contentMd5, row.localPath]);
-                        else if (fs.existsSync(row.localPath)) { fail(row.localPath); console.error("backfillContentMd5: cannot read", row.localPath, "- left unhashed"); }
-                        else { result.missing++; console.log("backfillContentMd5: skipping", row.localPath, "- no longer exists"); }
+                        const where = row.futurePosition ?? row.localPath;
+                        const stat = fs.statSync(where);
+                        const md5 = await inFlight.track(where, () => fileMd5(where));
+                        if (md5) hashed.push({ row, md5, size: stat.size, mtimeMs: stat.mtimeMs });
+                        else { fail(where); console.error("backfillContentMd5: cannot read", where, "- left unhashed"); }
                     } catch (error) {
-                        fail(row.localPath);
-                        console.error("backfillContentMd5 failed for", row.localPath, "-", (error as Error).message);
+                        if (!fs.existsSync(row.futurePosition ?? row.localPath)) { result.missing++; console.log("backfillContentMd5: skipping", row.localPath, "- no longer exists"); }
+                        else { fail(row.localPath); console.error("backfillContentMd5 failed for", row.localPath, "-", (error as Error).message); }
                     } finally {
                         attempted++;
                         if (onProgress) onProgress(attempted, total);
@@ -76,16 +131,18 @@ export const backfillContentMd5 = async (onProgress?: (attempted: number, total:
             };
             const workerCount = Math.min(FILE_HASH_CONCURRENCY, batch.length);
             await Promise.all(Array.from({ length: workerCount }, runWorker));
-            try {
-                inTransaction(() => { for (const [id, md5] of hashed) MediaStore.setContentMd5(id, md5); });
-                result.hashed += hashed.length;
-            } catch {
-                // One bad write rolled the batch back: redo it row by row so
-                // only that row is lost (it stays NULL for the next pass).
-                for (const [id, md5, localPath] of hashed) {
-                    try { MediaStore.setContentMd5(id, md5); result.hashed++; } catch (error) { fail(localPath); console.error("backfillContentMd5: cannot store hash for", localPath, "-", (error as Error).message); }
+
+            const changes: IdChanges = { renamed: [], removed: [] };
+            for (const item of hashed) {
+                try {
+                    if (settle(item, result, changes)) result.hashed++;
+                } catch (error) {
+                    // This row stays provisional for the next pass; nothing was moved.
+                    fail(item.row.localPath);
+                    console.error("backfillContentMd5: cannot store hash for", item.row.localPath, "-", (error as Error).message);
                 }
             }
+            if (onIdsChanged && (changes.renamed.length > 0 || changes.removed.length > 0)) onIdsChanged(changes);
         }
     } catch (error) {
         console.error("backfillContentMd5 aborted:", (error as Error).message);

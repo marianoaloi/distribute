@@ -2,7 +2,6 @@ import fs from "fs";
 import path from "path";
 import { execFile, execFileSync, ExecFileException } from "child_process";
 import { getFramesDir, ensureFramesDir } from "./cache";
-import { mediaIdFor } from "../thumbnails/cache";
 import { ffmpegPath } from "./ffmpegBinary";
 import { memoryAwareLimit, TASK_MEMORY_ESTIMATE } from "../system/resourceLimits";
 import * as childProcs from "../system/childProcs";
@@ -74,9 +73,12 @@ const timestampsFor = (duration: number): Timestamps => ({
 
 export const FRAME_POSITIONS = ["start10s", "end10s", "pct50", "pct10"] as const;
 
-// Named after the media id, so a frame file is also its item id + ".jpg"
-// (MediaStore.findAllItemsExists and mediaPages.itemRefsForMedia rely on it).
-export const framePathFor = (input: string, position: string): string => path.join(getFramesDir(), `${mediaIdFor(input)}_${position}.jpg`);
+// Named after the media id (the file's content MD5, or the path MD5 while it is
+// still unhashed - mediaDb/mediaIdentity.ts), so a frame file is also its item
+// id + ".jpg" (MediaStore.findAllItemsExists and mediaPages.itemRefsForMedia
+// rely on it). The id is always given, never derived from a path: it changes
+// when a provisional row gets its content id.
+export const framePathFor = (mediaId: string, position: string): string => path.join(getFramesDir(), `${mediaId}_${position}.jpg`);
 
 
 // Seeks to each timestamp instead of decoding the whole video - see
@@ -131,14 +133,14 @@ const createSemaphore = (resolveLimit: () => number): Semaphore => {
 
 const frameExtractionLimiter = createSemaphore(resolveFrameExtractionLimit);
 
-const existingFramesFor = (input: string): VideoFrame[] => FRAME_POSITIONS
-    .map(position => ({ position, path: framePathFor(input, position) }))
+const existingFramesFor = (mediaId: string): VideoFrame[] => FRAME_POSITIONS
+    .map(position => ({ position, path: framePathFor(mediaId, position) }))
     .filter(frame => fs.existsSync(frame.path));
 
 // Read-only variant of extractFrames for callers that only want whatever's
 // already been extracted (e.g. the duplicates grid's frame-collage
 // thumbnail) - never spawns ffmpeg, so it's safe to call on every render.
-export const frameSetForMedia = (localPath: string): VideoFrame[] => existingFramesFor(localPath);
+export const frameSetForMedia = (mediaId: string): VideoFrame[] => existingFramesFor(mediaId);
 
 export interface ExtractedVideo {
     frames: VideoFrame[];
@@ -150,8 +152,8 @@ export interface ExtractedVideo {
 // Always probes duration (even when every frame is already cached on disk) since that's the only
 // source for each frame's timestamp - a single "ffmpeg -i" probe is far cheaper than the
 // extraction it lets us skip, so the re-scan fast path stays cheap either way.
-export const extractFramesAndProbe = async (input: string): Promise<ExtractedVideo> => {
-    const cached = existingFramesFor(input);
+export const extractFramesAndProbe = async (input: string, mediaId: string): Promise<ExtractedVideo> => {
+    const cached = existingFramesFor(mediaId);
 
     await frameExtractionLimiter.acquire();
     try {
@@ -168,7 +170,7 @@ export const extractFramesAndProbe = async (input: string): Promise<ExtractedVid
 
         const all = FRAME_POSITIONS
             .filter(position => !cached.some(f => f.position === position))
-            .map(position => ({ position, path: framePathFor(input, position) }))
+            .map(position => ({ position, path: framePathFor(mediaId, position) }))
             .map(position => ({ ...position, seconds: timestamps[position.position] }));
 
         frames.push(...await getFramesFromFfmpeg(input, all));
@@ -178,7 +180,7 @@ export const extractFramesAndProbe = async (input: string): Promise<ExtractedVid
     }
 };
 
-export const extractFrames = async (input: string): Promise<VideoFrame[]> => (await extractFramesAndProbe(input)).frames;
+export const extractFrames = async (input: string, mediaId: string): Promise<VideoFrame[]> => (await extractFramesAndProbe(input, mediaId)).frames;
 
 async function getFramesFromFfmpeg(
     input: string,

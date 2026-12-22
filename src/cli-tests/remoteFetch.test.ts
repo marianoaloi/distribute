@@ -46,10 +46,10 @@ describe("a list of paths", () => {
 
         expect(summary).toMatchObject({ source: "list", outcome: "completed", filesVerified: 2, mediaRowsImported: 2, cacheFilesCopied: 4, serverDeleted: 0, cacheDeleted: 0 })
         for (const rel of ["cats/2.jpg", CLIP]) expect(fs.readFileSync(path.join(scn.dest, rel), "utf8")).toBe(contentOf(scn.media.get(rel)!))
-        for (const pos of POSITIONS) expect(fs.existsSync(path.join(scn.dest, "tmp", "frames", `${md5(CLIP)}_${pos}.jpg`))).toBe(true)
+        for (const pos of POSITIONS) expect(fs.existsSync(path.join(scn.dest, "tmp", "frames", `${md5(contentOf(scn.media.get(CLIP)!))}_${pos}.jpg`))).toBe(true)
         const db = scn.destDb()
         expect(db.prepare("SELECT id, localPath, kind FROM media ORDER BY localPath").all()).toEqual([
-            { id: md5("cats/2.jpg"), localPath: "cats/2.jpg", kind: "image" }, { id: md5(CLIP), localPath: CLIP, kind: "video" },
+            { id: md5(contentOf(scn.media.get("cats/2.jpg")!)), localPath: "cats/2.jpg", kind: "image" }, { id: md5(contentOf(scn.media.get(CLIP)!)), localPath: CLIP, kind: "video" },
         ])
         db.close()
 

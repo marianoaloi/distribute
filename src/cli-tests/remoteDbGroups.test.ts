@@ -11,7 +11,7 @@ import { importIntoDest } from "../../remote/dbImport"
 import type { ImportArgs } from "../../remote/dbImport"
 import type { SelectedGroup } from "../../remote/reportSelect"
 import {
-    addServerMedia, all, count, DEST, localStat, makeDestDb, makeOpenedDestDb, makeServerDb, newIdOf, ROOT, serverIdOf, verifiedOf,
+    addServerMedia, all, count, DEST, fakeLocal, localStat, makeDestDb, makeOpenedDestDb, makeServerDb, newIdOf, ROOT, serverIdOf, verifiedOf,
 } from "./remoteDbFixtures"
 
 const CONFLICT = "the destination folder uses a different object-class list; detections were not imported - run detection in the app"
@@ -25,7 +25,7 @@ const serverWith = (rels: string[], classId = 0) => {
 const run = (server: ReturnType<typeof makeServerDb>, dest: ReturnType<typeof makeDestDb>, rels: string[], o: Partial<ImportArgs> = {}) =>
     importIntoDest({
         server: server.db, dest: dest.db, ensureSchema: dest.ensureSchema, files: rels.map(r => verifiedOf(r)), serverRoot: ROOT, destRoot: DEST,
-        now: () => 4242, localStat, ...o,
+        now: () => 4242, localStat, local: fakeLocal(), ...o,
     })
 const destWithClasses = (classes: Array<[number, string]>) => {
     const dest = makeOpenedDestDb()

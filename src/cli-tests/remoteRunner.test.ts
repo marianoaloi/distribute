@@ -32,7 +32,8 @@ const runPlan = async (s: Scenario, o: { maxGroups?: number; request?: Partial<R
     return { summary, events, internal, runner }
 }
 const progressOf = (events: RunEvent[]) => events.filter((e): e is RemoteProgress => !("outcome" in e))
-const newId = (rel: string) => md5(rel)
+// The destination id is the MD5 of the file bytes (what the fake server holds).
+const newId = (rel: string) => md5(contentOf(scn.media.get(rel)!))
 const SERVER_DB = `${ROOT}/tmp/hashIndex/index.db`
 const savedDb = (s: Scenario) => path.join(s.dest, "tmp", "hashIndex", "server_nas_opt.huge.maloi.db")
 const dbDownloads = (s: Scenario) => s.server.streamsOpened.filter(p => p === SERVER_DB).length
@@ -215,6 +216,23 @@ describe("no server delete unless the copy is verified", () => {
         expect(scn.server.has(`${ROOT}/bad/a:b.jpg`) && scn.server.has(`${ROOT}/bad/AUX.jpg`)).toBe(true)
         expect(summary.skipped.map(s => [s.relPath, s.reason])).toEqual([["bad/a:b.jpg", "invalid-windows-name"], ["bad/AUX.jpg", "invalid-windows-name"]])
         expect(summary.outcome).toBe("completed-with-errors")
+    })
+    it("a duplicate whose copy could not be moved to tmp/R, or is not where the import says, keeps its original", async () => {
+        scn = standard()
+        const real = scn.runDeps()
+        const importDb: typeof real.importDb = async (args) => {
+            const r = await real.importDb(args)
+            r.placements = [
+                { serverPath: `${ROOT}/a b/1.jpg`, relPath: "a b/1.jpg", kind: "duplicate", id: "x", movedTo: null },
+                { serverPath: `${ROOT}/a b/2.jpg`, relPath: "a b/2.jpg", kind: "duplicate", id: "x", movedTo: path.join(scn.dest, "tmp", "R", "nowhere.jpg") },
+            ]
+            return r
+        }
+        const { summary } = await runPlan(scn, { deps: { importDb } })
+        expect(scn.server.has(`${ROOT}/a b/1.jpg`) && scn.server.has(`${ROOT}/a b/2.jpg`)).toBe(true)
+        expect(scn.server.unlinked).toContain(`${ROOT}/x/3.jpg`)
+        expect(summary.skipped.map(k => [k.relPath, k.reason]).sort()).toEqual([["a b/1.jpg", "delete-refused"], ["a b/2.jpg", "delete-refused"]])
+        expect(summary).toMatchObject({ outcome: "completed-with-errors", serverDeleted: 3, serverKept: 2 })
     })
     it("a failing database import deletes nothing", async () => {
         scn = standard()

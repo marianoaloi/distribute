@@ -1,12 +1,13 @@
 import crypto from "crypto";
 import { posixInside } from "./pathMap";
 
-// Ids derive from the stored path: a media id is the MD5 of the path
-// relative to the folder ("/" separators), an item id is "<mediaId>" or
-// "<mediaId>_<position>", frame files are "<itemId>.jpg". Servers running an
-// older CLI hashed the ABSOLUTE path, so every id is recomputed here.
+// A destination media id is the MD5 of the file's bytes (the verified copy);
+// the MD5 of the stored path (relative to the folder, "/" separators) is its
+// pathMd5 column. An item id is "<mediaId>" or "<mediaId>_<position>", frame
+// files are "<itemId>.jpg". Servers running an older CLI hashed the path
+// (even the ABSOLUTE one) into the id, so item ids are re-keyed old -> new.
 
-export const newMediaId = (rel: string): string => crypto.createHash("md5").update(rel).digest("hex");
+export const pathMd5Of = (rel: string): string => crypto.createHash("md5").update(rel).digest("hex");
 
 // A stored path as a path relative to the server root: absolute paths under
 // the root are converted, relative ones stay, anything else is null.

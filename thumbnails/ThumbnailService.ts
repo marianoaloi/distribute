@@ -53,8 +53,8 @@ const withLinkRetry = async (provider: ThumbnailProvider, input: string, output:
 };
 
 // Never throws: always resolves to a path the renderer can display
-export const getThumbnailSync = (videoPath: string, contentMd5?: string | null): string => {
-    const output = cache.thumbnailPathFor(videoPath, contentMd5);
+export const getThumbnailSync = (videoPath: string, mediaId: string): string => {
+    const output = cache.thumbnailPathFor(mediaId);
     if (fs.existsSync(output)) return output;
     const provider = getProvider();
     if (provider) {
@@ -69,8 +69,8 @@ export const getThumbnailSync = (videoPath: string, contentMd5?: string | null):
     return getPlaceholderPath();
 };
 
-export const getThumbnail = async (videoPath: string, contentMd5?: string | null): Promise<string> => {
-    const output = cache.thumbnailPathFor(videoPath, contentMd5);
+export const getThumbnail = async (videoPath: string, mediaId: string): Promise<string> => {
+    const output = cache.thumbnailPathFor(mediaId);
     if (fs.existsSync(output)) return output;
     const provider = getProvider();
     if (provider) {

@@ -40,6 +40,8 @@ export interface UpsertMediaInput {
     mtimeMs: number;
     hasAudio?: boolean;
     thumbPath?: string | null;
+    /** The file's content MD5 (= id) when it was hashed; null/absent keeps what is stored. */
+    contentMd5?: string | null;
 }
 
 export interface MediaMissingMd5Row {
@@ -47,6 +49,8 @@ export interface MediaMissingMd5Row {
     id: string;
     localPath: string;
     kind: MediaKind;
+    /** Where the file is when it was filed away (the row then owns no path). */
+    futurePosition: string | null;
 }
 
 /**

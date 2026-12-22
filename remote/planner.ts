@@ -18,7 +18,7 @@ const REPORT_MAX_BYTES = 256 * 1024 * 1024;
 export const FINGERPRINT_VERSION = 2;
 
 // What the planner may know about an existing destination index.db.
-export interface DestDbState { userVersion: number; hasRows: boolean; pathFormat: string | null }
+export interface DestDbState { userVersion: number; hasRows: boolean; pathFormat: string | null; idFormat: string | null }
 
 export interface PlanFs {
     exists(p: string): boolean;
@@ -54,7 +54,7 @@ export const checkDestination = (dest: string, f: PlanFs): string => {
 export const checkDestDb = (dest: string, f: PlanFs): void => {
     const state = f.destDbState(destDbPathOf(dest));
     if (!state || !state.hasRows) return;
-    if (state.userVersion !== FINGERPRINT_VERSION || state.pathFormat !== "relative") {
+    if (state.userVersion !== FINGERPRINT_VERSION || state.pathFormat !== "relative" || state.idFormat !== "content") {
         throw new RemoteFailure("dest-db-format", "Open the destination folder once in the app so its index is converted to the current format, then retry.");
     }
 };

@@ -128,7 +128,7 @@ const indexVideo = async (mediaItem: IndexableMediaItem): Promise<IndexOutcome> 
     // file it was working on.
     console.log(`compareImg: extracting frames for ${localPath}`);
 
-    const frames = await extractFrames(localPath).catch(error => {
+    const frames = await extractFrames(localPath, mediaItem.id).catch(error => {
         console.error(`compareImg: frame extraction failed for ${localPath}:`, (error as Error).message);
         return [];
     });

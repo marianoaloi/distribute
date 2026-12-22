@@ -11,7 +11,7 @@ import fs from "fs";
 import * as MediaStore from "../mediaDb/MediaStore";
 import * as mediaIndexer from "../compareImg/mediaIndexer";
 import * as duplicateFinder from "../compareImg/duplicateFinder";
-import { backfillContentMd5, type BackfillResult } from "../mediaDb/backfill";
+import { backfillContentMd5, type BackfillResult, type IdChanges } from "../mediaDb/backfill";
 import type { IndexStats } from "../compareImg/mediaIndexer";
 import { pushCapped } from "../system/failedPaths";
 import { countMedia, listMediaPage } from "../mediaDb/mediaPages";
@@ -50,6 +50,8 @@ export interface SuperEvents {
     detectionsComplete?(result: DetectResult): void; // "detectionsComplete"
     detectionStats?(stats: DetectionPassStats): void;
     hashStats?(result: BackfillResult): void;
+    // Ids the hash stage re-keyed or merged away (GUI tiles follow them).
+    idsChanged?(changes: IdChanges): void;
     indexStats?(stats: IndexStats): void;
     duplicates?(groups: string[][]): void; // "duplicatesFound"
 }
@@ -82,7 +84,7 @@ const failStage = (ctx: SuperContext, stage: StageKey, error: unknown): void => 
 export type DetectResult = "done" | "stopped" | "no-model" | "no-classes";
 
 export const runHash = async (ctx: SuperContext): Promise<void> => {
-    const result = await backfillContentMd5((processed, total) => ctx.events.progress?.(processed, total), ctx.abort);
+    const result = await backfillContentMd5((processed, total) => ctx.events.progress?.(processed, total), ctx.abort, (changes) => ctx.events.idsChanged?.(changes));
     ctx.events.hashStats?.(result);
     if (!result.ok) failStage(ctx, "hash", "content hashing aborted (see the log)");
 };
