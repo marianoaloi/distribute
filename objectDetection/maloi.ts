@@ -219,3 +219,35 @@ export const applyMaloi = (loaded: LoadedMaloi, detector: MaloiDetector, store: 
     // Same: a .maloi without "mean"/"std" must not inherit the last one's.
     detector.setNormalization(loaded.normalization);
 };
+
+// The class list in effect plus the groups, focus and unfocus whose class ids
+// index into it. They are only correct together, so they move together.
+export interface DetectionSet {
+    classNames: string[];
+    groups: DetectionGroup[];
+    focus: number[];
+    unfocus: number[];
+}
+
+export interface DetectionSetSource {
+    getDetectionGroups(): DetectionGroup[];
+    getDetectionFocus(): number[];
+    getDetectionUnfocus(): number[];
+}
+
+// Reads the set from the ACTIVE folder's index.db, with the detector's class list.
+export const readDetectionSet = (classNames: string[], store: DetectionSetSource): DetectionSet => ({
+    classNames: [...classNames],
+    groups: store.getDetectionGroups(),
+    focus: store.getDetectionFocus(),
+    unfocus: store.getDetectionUnfocus(),
+});
+
+// Writes the set into the ACTIVE folder's index.db, replacing what it had.
+export const saveDetectionSet = (set: DetectionSet, store: MaloiStore): void => {
+    store.ensureReady();
+    store.saveDetectionClasses(set.classNames);
+    store.saveDetectionGroups(set.groups);
+    store.saveDetectionFocus(set.focus);
+    store.saveDetectionUnfocus(set.unfocus);
+};

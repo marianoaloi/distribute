@@ -11,17 +11,17 @@ export const ensureCacheDir = (): void => {
 
 export const hashFor = (videoPath: string): string => crypto.createHash("md5").update(videoPath).digest("hex");
 
-// A media's id: MD5 of its STORED path (relative to the opened folder - see
-// DirectorioCache's toStoredPath), so the id survives the folder moving. Also
-// the prefix of its extracted frame files (videoFrames' framePathFor) and of
-// its item ids (mediaIndexer), which is why every one of them derives from here.
-export const mediaIdFor = (absolutePath: string): string => hashFor(toStoredPath(absolutePath));
+// MD5 of a media's STORED path (relative to the opened folder - see
+// DirectorioCache's toStoredPath), so it survives the folder moving. It is the
+// media.pathMd5 column, the lookup key for "which row owns this path", and the
+// PROVISIONAL id of a file whose content could not be hashed yet. The real id
+// is the file's content MD5 (mediaDb/mediaIdentity.ts).
+export const pathMd5For = (absolutePath: string): string => hashFor(toStoredPath(absolutePath));
 
-// contentMd5 is optional so every existing call site keeps working while the
-// value is still unknown (it's filled in by a background backfill, not on
-// the load path) - falls back to the path-derived media id until then.
-export const thumbnailPathFor = (videoPath: string, idMedia?: string | null): string =>
-    path.join(getCacheDir(), `${idMedia || mediaIdFor(videoPath)}_end10s.jpg`);
+// A media's thumbnail is its end10s frame file, named after the media id (see
+// videoFrames' framePathFor), so the id is needed, not the path.
+export const thumbnailPathFor = (mediaId: string): string =>
+    path.join(getCacheDir(), `${mediaId}_end10s.jpg`);
 
 // Directory for the hard-link retry: fs.linkSync requires the link to be on
 // the same volume as the source video, which the ffmpeg cache dir now is,

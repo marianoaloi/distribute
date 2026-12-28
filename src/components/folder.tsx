@@ -83,7 +83,7 @@ export const Folders: React.FC<{ mediaOnlyCopy?: Media, handleExternalClose?: an
     // another in a single action, so both halves of a duplicates pass can be
     // filed away without the unchecked side (which never gets a "process"
     // button of its own) being left behind. Redux is NOT updated here - each
-    // item is only marked deleted once app.js's "fileProcessed" event (see
+    // item is only marked deleted once app.ts's "filesProcessed" event (see
     // electron.action.ts) confirms the physical move actually succeeded.
     const handleSplitMove = () => {
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -146,31 +146,38 @@ export const Folders: React.FC<{ mediaOnlyCopy?: Media, handleExternalClose?: an
         const medias = useSelector(selectMedias)
 
         // Redux is NOT updated here for a move - each item is only marked
-        // deleted once app.js's "fileProcessed" event (see
-        // electron.action.ts's confirmFileMoved listener) confirms the
+        // deleted once app.ts's "filesProcessed" event (see
+        // electron.action.ts's confirmFilesMoved listener) confirms the
         // physical move actually succeeded, so a failed move leaves the item
         // visible instead of vanishing from the grid while still sitting in
         // the source folder. A copy never marks anything deleted at all,
         // since the source file is deliberately left in place.
-        function sendSelected(folder: string): void {
+        // Right-click (`copy`) always copies, whatever "Only Copy" says.
+        function sendSelected(folder: string, copy: boolean): void {
             if (!mediaOnlyCopy) {
 
                 // Imported fake items represent files in OTHER folders — even
                 // when checked they must never be moved (app.js re-filters too).
                 const mediasFilter = medias.filter(m => m.checked && !m.deleted && !m.imported)
-                SendSelectedFiles(folder, false, mediasFilter)
+                SendSelectedFiles(folder, copy, mediasFilter)
 
             } else {
 
                 const aux = { ...mediaOnlyCopy }
                 aux.checked = true
-                SendSelectedFiles(folder, onlyCopy, [aux])
+                SendSelectedFiles(folder, copy || onlyCopy, [aux])
                 handleExternalClose();
             }
         }
 
+        const title = mediaOnlyCopy
+            ? `Click: ${onlyCopy ? "copy" : "move"} to ${fol} · Right-click: copy to ${fol}`
+            : `Click: move the checked media to ${fol} · Right-click: copy them to ${fol}`
+
         return <>
-            <ButtonFolder variant="contained" onClick={() => sendSelected(fol)} >{fol} </ButtonFolder>
+            <ButtonFolder variant="contained" title={title}
+                onClick={() => sendSelected(fol, false)}
+                onContextMenu={(ev) => { ev.preventDefault(); sendSelected(fol, true) }} >{fol} </ButtonFolder>
             <ButtonDelete title={`delete ${fol}`} onClick={() => handleClickOpenDelete(fol)}><Delete fontSize="small" /></ButtonDelete>
         </>
     }

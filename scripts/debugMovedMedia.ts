@@ -36,7 +36,8 @@ import { readMaloi, applyMaloi } from "../objectDetection/maloi";
 import { backfillContentMd5 } from "../mediaDb/backfill";
 import { transformDataStreaming } from "../util";
 import { getDbPath, getFramesDir } from "../compareImg/cache";
-import { mediaIdFor } from "../thumbnails/cache";
+import { hashFor } from "../thumbnails/cache";
+import { fileMd5Sync } from "../hashing/fileHash";
 
 const [folder, maloiPath, movedDirArg] = process.argv.slice(2).filter(a => !a.startsWith("--"));
 if (!folder || !maloiPath) {
@@ -121,10 +122,11 @@ const main = async (): Promise<void> => {
     for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(dbPath + suffix, { force: true });
     console.log("Deleted database", dbPath);
 
-    // Frames are cached per media id (<mediaIdFor(path)>_<position>.jpg); drop
+    // Frames are cached per media id (the file's content MD5 - or the path MD5
+    // when unreadable - then _<position>.jpg); drop
     // the ones of the files about to be moved so frame extraction really has
     // to read them, like on a first-ever load.
-    const victimHashes = pickVictims().map(p => mediaIdFor(p));
+    const victimHashes = pickVictims().map(p => fileMd5Sync(p) ?? hashFor(p));
     const framesDir = getFramesDir();
     if (fs.existsSync(framesDir)) {
         for (const file of fs.readdirSync(framesDir).filter(f => victimHashes.some(h => f.startsWith(h)))) {

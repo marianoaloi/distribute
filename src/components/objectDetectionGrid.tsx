@@ -1,8 +1,8 @@
 import { IconButton, CircularProgress, LinearProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Button, TextField, Snackbar, Alert } from "@mui/material"
-import { PlayArrow, Stop, FolderOpen, Label, AspectRatio, YoutubeSearchedFor } from "@mui/icons-material"
+import { PlayArrow, Stop, FolderOpen, Label, AspectRatio, YoutubeSearchedFor, Dataset } from "@mui/icons-material"
 import React from "react"
 import { Media } from "../entity/Media"
-import { ChooseOnnxModel, GetDetectionSize, LoadDetectionClasses, RetryDetectionWithoutClass, RunDetection, SaveDetectionClasses, SaveDetectionSize, StopDetection, selectDetecting, selectDetectionClassNames, selectDetectionError, selectDetectionProgress, selectDetectionSize, selectDetections, selectLastProcessedId, selectMedias, selectModelPath, selectPipelineRunning, useSelector } from "../lib/redux"
+import { ChooseOnnxModel, ExportYoloDataset, GetDetectionSize, LoadDetectionClasses, RetryDetectionWithoutClass, RunDetection, SaveDetectionClasses, SaveDetectionSize, StopDetection, selectDetecting, selectDetectionClassNames, selectDetectionError, selectDetectionProgress, selectDetectionSize, selectDetections, selectLastProcessedId, selectMedias, selectModelPath, selectPipelineRunning, selectYoloExporting, selectYoloExportResult, useSelector } from "../lib/redux"
 import { useDispatch } from "react-redux"
 import { configurationsSelector } from "../lib/redux/slices/configurations"
 import { toMediaUrl } from "../lib/mediaUrl"
@@ -53,6 +53,8 @@ export const GridDetections = (() => {
     const classNames = useSelector(selectDetectionClassNames)
     const lastProcessedId = useSelector(selectLastProcessedId)
     const detectionSize = useSelector(selectDetectionSize)
+    const yoloExporting = useSelector(selectYoloExporting)
+    const yoloExportResult = useSelector(selectYoloExportResult)
     // A loadSuperRecursive run drives detection itself once it reaches the
     // "detect" stage - block picking a different model or starting a second
     // manual run out from under it (see app.ts's rejectIfBusy). Stop is left
@@ -100,6 +102,8 @@ export const GridDetections = (() => {
         dispatch(RetryDetectionWithoutClass())
     }
     const stopDetection = () => dispatch(StopDetection())
+    const nothingDetected = Object.keys(detections).length === 0
+    const exportYoloDataset = () => dispatch(ExportYoloDataset())
     const openClassNamesDialog = () => setOpenClassNames(true)
     const closeClassNamesDialog = () => setOpenClassNames(false)
     const openDetectionSizeDialog = () => setOpenDetectionSize(true)
@@ -191,6 +195,11 @@ export const GridDetections = (() => {
                     title={`Detection input size: ${detectionSize ?? 640}px (click to change - only needed if the model wasn't exported for 640)`}>
                     <AspectRatio />
                 </IconButton>
+                <IconButton onClick={exportYoloDataset}
+                    disabled={yoloExporting || detecting || pipelineRunning || config.mediaLoading || medias.length === 0 || nothingDetected}
+                    title={nothingDetected ? "Run detection first — there are no boxes to export" : `Export the ${medias.length} loaded media and their boxes as a YOLO dataset (tmp/detection in the opened folder)`}>
+                    {yoloExporting ? <CircularProgress size={20} /> : <Dataset />}
+                </IconButton>
                 {modelName && <span title={modelPath ?? undefined}>Model: {modelName}</span>}
                 <span>{Object.keys(detections).length} media scanned</span>
                 {medias.length > MAX_VISIBLE_MEDIAS &&
@@ -198,6 +207,13 @@ export const GridDetections = (() => {
                         Showing {windowStart + 1}-{windowEnd} of {medias.length}
                     </span>}
                 {detectionError && <span>Detection failed: {DETECTION_ERROR_MESSAGES[detectionError] || detectionError}</span>}
+                {yoloExportResult && (yoloExportResult.error !== undefined
+                    ? <span>YOLO export failed: {yoloExportResult.error}</span>
+                    : <span title={yoloExportResult.dir}>
+                        Exported {yoloExportResult.images} images and {yoloExportResult.labels} label files to {yoloExportResult.dir}
+                        {yoloExportResult.skipped > 0 && `, ${yoloExportResult.skipped} without a picture skipped`}
+                        {yoloExportResult.failed > 0 && `, ${yoloExportResult.failed} failed (see the log)`}
+                    </span>)}
                 <div className="spacer" />
             </DetectionResume>
 

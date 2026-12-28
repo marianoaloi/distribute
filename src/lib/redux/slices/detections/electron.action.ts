@@ -1,5 +1,6 @@
 import { Media } from "../../../../entity/Media";
-import { startDetecting } from "./detections.reduce";
+import type { ReduxState } from "../../store";
+import { startDetecting, startYoloExport } from "./detections.reduce";
 
 const isElectronApp = typeof window !== 'undefined' && !!window.electron;
 const ipcRender = isElectronApp ? window.electron.ipcRenderer : undefined;
@@ -133,6 +134,36 @@ export const SaveDetectionSize = (size: number) => {
     return (dispatch: any) => {
         if (ipcRender) {
             ipcRender.send('saveDetectionSize', { size });
+        }
+    }
+}
+
+// Exports every loaded media and its boxes as a YOLO dataset into the opened
+// folder's tmp/detection (images/ + labels/). source is the displayed picture
+// - the image itself, or a video/GIF's frame - because that is what the boxes
+// are relative to. boxes: null marks a media detection never ran on. Imported
+// items belong to another folder, so they stay out.
+export const ExportYoloDataset = () => {
+
+    if (!isElectronApp) {
+        return (dispatch: any) => { }
+    }
+
+    return (dispatch: any, getState: () => ReduxState) => {
+        const { rootMedia, detections } = getState();
+        dispatch(startYoloExport());
+        if (ipcRender) {
+            ipcRender.send('exportYoloDataset', {
+                medias: rootMedia.medias
+                    .filter((media: Media) => !media.deleted && !media.imported)
+                    .map((media: Media) => ({
+                        id: media.id,
+                        filename: media.filename,
+                        source: media.media,
+                        boxes: detections.byId[media.id]?.boxes ?? null,
+                    })),
+                classNames: detections.classNames,
+            });
         }
     }
 }

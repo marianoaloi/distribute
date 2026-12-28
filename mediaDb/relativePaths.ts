@@ -1,12 +1,13 @@
 // media.localPath, futurePosition and thumbPath are stored relative to the
-// opened folder (DirectorioCache's toStoredPath), and media.id is the MD5 of
-// that relative path (thumbnails/cache's mediaIdFor). The rest of the app
+// opened folder (DirectorioCache's toStoredPath); in a database of that era
+// media.id is the MD5 of that relative path (thumbnails/cache's pathMd5For). The rest of the app
 // keeps working with absolute paths: readers resolve rows through
 // resolveStoredPaths, writers convert through toStoredPath.
 //
 // Databases written before this stored absolute paths, with ids hashed from
 // them. migrateToRelativePaths converts one of those once, the first time it
-// is opened.
+// is opened - so it deliberately still works with PATH-derived ids; the later
+// conversion to content ids (contentIdMigration.ts) runs after it.
 import fs from "fs";
 import path from "path";
 import type Database from "better-sqlite3";
@@ -28,10 +29,10 @@ export const resolveStoredPaths = <T extends StoredPathFields>(row: T): T => {
     return resolved as T;
 };
 
-const getMeta = (db: Database.Database, key: string): string | null =>
+export const getMeta = (db: Database.Database, key: string): string | null =>
     (db.prepare("SELECT value FROM folder_meta WHERE key = ?").get(key) as { value: string | null } | undefined)?.value ?? null;
 
-const setMeta = (db: Database.Database, key: string, value: string): void => {
+export const setMeta = (db: Database.Database, key: string, value: string): void => {
     db.prepare("INSERT INTO folder_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 };
 

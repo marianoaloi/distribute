@@ -1,12 +1,14 @@
-import { addListinActualArray, addOnceMedia, confirmFileMoved, confirmFileUnmoved, orderByFolder, orderByName, orderBySize, orderBySizeInverted, orderByType, populateArray, purgeArray, updateArrayItem } from './media.reduce';
+import { addListinActualArray, addOnceMedia, applyMediaIdChanges, confirmFilesMoved, confirmFileUnmoved, orderByFolder, orderByName, orderBySize, orderBySizeInverted, orderByType, populateArray, purgeArray, updateArrayItem } from './media.reduce';
 import { example } from './populateExample';
 import { Media } from '../../../../entity/Media';
 import { addFolder, resetFolders } from '../folders';
-import { mediaLoadComplete, mediaLoadStart, zoomIn, zoomOut } from '../configurations';
-import { DuplicateAlgorithm, setDuplicateAlgorithm, setDuplicateGroups, indexRebuildFinished, setIndexRebuildProgress, databaseExportFinished, databaseImportFinished, setMediaFrames } from '../duplicates';
-import { setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, setModelPath, setDetectionClasses, setDetectionSize, DetectionGroup } from '../detections';
+import { applyFolderSettings, mediaLoadComplete, mediaLoadStart, zoomIn, zoomOut } from '../configurations';
+import { sanitizeFolderSettings } from '../configurations/folderSettings';
+import { DuplicateAlgorithm, setDuplicateAlgorithm, setDuplicateGroups, indexRebuildFinished, setIndexRebuildProgress, databaseExportFinished, databaseImportFinished, setMediaFrames, setMatchedFrames, MatchedFramesReply } from '../duplicates';
+import { setDetectionResult, mergeDetections, rekeyDetections, setDetectionProgress, detectingFinished, setModelPath, setDetectionClasses, setDetectionSize, yoloExportFinished, DetectionGroup, YoloExportResult } from '../detections';
 import { setPipelineProgress, pipelineFinished, pipelineRejected, PipelineSnapshot } from '../pipeline';
 import { setUndoAvailable, undoFinished, sortByKindFinished, UndoSkipped, SortByKindResult } from '../undo';
+import { REMOTE_CHANNELS, registerRemoteListeners } from '../remote';
 import { FileDTO } from '../../../../entity/FileDTO';
 
 
@@ -26,8 +28,9 @@ export const ElectronConnection = () => {
 
     return (dispatch: any, getState: () => any) => {
         if (ipcRender) {
-            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'undoAvailable', 'undoFinished', 'sortByKindFinished'];
-            channels.forEach(ch => ipcRender.removeAllListeners(ch));
+            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'yoloDatasetExported', 'detectionClassesLoaded', 'detectionsLoaded', 'filesProcessed', 'mediaFramesFound', 'matchedFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'mediaIdsChanged', 'undoAvailable', 'undoFinished', 'sortByKindFinished', 'folderSettingsLoaded'];
+            [...channels, ...REMOTE_CHANNELS].forEach(ch => ipcRender.removeAllListeners(ch));
+            registerRemoteListeners(dispatch);
 
             ipcRender.on('directoryOpen', (e: any, args: any) => {
 
@@ -59,17 +62,16 @@ export const ElectronConnection = () => {
                 dispatch(updateArrayItem(med))
 
             })
-            // app.js's moveFile reports this once the physical copy/rename
-            // (or the EXDEV copy+unlink fallback) actually finishes - only a
-            // successful MOVE (never a copy) hides the item, and only after
-            // the fact, so a failed move leaves it visible instead of the
-            // grid lying about a file that's still in the source folder.
-            ipcRender.on('fileProcessed', (e: any, result: { id: string, onlyCopy?: boolean, success: boolean, error?: string }) => {
-                if (result.success && !result.onlyCopy) {
-                    dispatch(confirmFileMoved({ id: result.id }))
-                } else if (!result.success) {
-                    console.error("File operation failed for media", result.id, result.error)
-                }
+            // app.ts's moveFile reports these in batches, once each physical
+            // copy/rename (or the EXDEV copy+unlink fallback) actually
+            // finishes - only a successful MOVE (never a copy) hides the item,
+            // and only after the fact, so a failed move leaves it visible
+            // instead of the grid lying about a file that's still in the
+            // source folder. One dispatch per batch, never one per file.
+            ipcRender.on('filesProcessed', (e: any, results: { id: string, onlyCopy?: boolean, success: boolean, error?: string }[]) => {
+                const moved = results.filter(r => r.success && !r.onlyCopy).map(r => r.id)
+                if (moved.length > 0) dispatch(confirmFilesMoved({ ids: moved }))
+                results.filter(r => !r.success).forEach(r => console.error("File operation failed for media", r.id, r.error))
             })
             // app.ts's performUndo reports this per file, only after the
             // rename back to the original path actually succeeded - a file
@@ -78,6 +80,13 @@ export const ElectronConnection = () => {
             ipcRender.on('fileUnmoved', (e: any, result: { id: string, newId?: string, path?: string }) => {
                 dispatch(confirmFileUnmoved(result))
                 if (result.newId) dispatch(rekeyDetections({ id: result.id, newId: result.newId }))
+            })
+            // The background hash pass re-keyed or dropped media (a file that was
+            // unreadable during the scan got its content id, or turned out to be
+            // an exact duplicate moved to tmp/R): follow the new ids.
+            ipcRender.on('mediaIdsChanged', (e: any, changes: { renamed: { id: string, newId: string }[], removed: string[] }) => {
+                dispatch(applyMediaIdChanges(changes))
+                changes.renamed.forEach(c => dispatch(rekeyDetections({ id: c.id, newId: c.newId })))
             })
             ipcRender.on('undoAvailable', (e: any, result: { canUndo: boolean, label: string }) => {
                 dispatch(setUndoAvailable(result))
@@ -114,6 +123,11 @@ export const ElectronConnection = () => {
             })
             ipcRender.on('menuOpen', (e: any, folders: string[]) => {
                 folders.forEach(folder => dispatch(addFolder(folder)))
+            })
+            // The opened folder's saved settings (only sent when it has some -
+            // a folder without them keeps the current settings).
+            ipcRender.on('folderSettingsLoaded', (e: any, settings: unknown) => {
+                dispatch(applyFolderSettings(sanitizeFolderSettings(settings)))
             })
             ipcRender.on('resetFolders', () => {
                 dispatch(resetFolders())
@@ -168,8 +182,14 @@ export const ElectronConnection = () => {
                     path: result.success ? result.path : undefined,
                 }))
             })
+            ipcRender.on('yoloDatasetExported', (e: any, result: YoloExportResult) => {
+                dispatch(yoloExportFinished(result))
+            })
             ipcRender.on('mediaFramesFound', (e: any, result: { items: { id: string, frames: string[] }[] }) => {
                 dispatch(setMediaFrames(result))
+            })
+            ipcRender.on('matchedFramesFound', (e: any, result: MatchedFramesReply) => {
+                dispatch(setMatchedFrames(result))
             })
             ipcRender.on('databaseImported', (e: any, result: { success: boolean, matched?: number, error?: string, canceled?: boolean }) => {
                 dispatch(databaseImportFinished({

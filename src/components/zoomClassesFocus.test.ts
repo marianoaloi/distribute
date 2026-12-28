@@ -119,7 +119,7 @@ describe("focusStyles", () => {
         const styles = focusStyles(quarter, { w: 1000, h: 800 }, { w: 1000, h: 500 }, 1)!
         expect(styles.viewport).toEqual({ position: 'absolute', left: 187.5, top: 0, width: 625, height: 500, overflow: 'hidden' })
         expect(styles.wrapper).toEqual({ left: -312.5, top: -250, overflow: 'visible' })
-        expect(styles.image).toEqual({ width: 1250, height: 1000, maxWidth: 'none', maxHeight: 'none', transform: 'none' })
+        expect(styles.image).toEqual({ width: 1250, height: 1000 })
     })
 
     it("fits the region to the view (width-limited) and centres it vertically", () => {

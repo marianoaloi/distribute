@@ -2,13 +2,12 @@ import fs from "fs";
 import path from "path";
 import { execFile, execFileSync, ExecFileException } from "child_process";
 import { getFramesDir, ensureFramesDir } from "./cache";
-import { mediaIdFor } from "../thumbnails/cache";
 import { ffmpegPath } from "./ffmpegBinary";
 import { memoryAwareLimit, TASK_MEMORY_ESTIMATE } from "../system/resourceLimits";
 import * as childProcs from "../system/childProcs";
+import { AUDIO_STREAM_RE, parseProbe, probeArgs, seekExtractArgs, type MediaProbe } from "./ffmpegArgs";
 
 import type { Semaphore, VideoFrame } from "../types/domain";
-import { get } from "http";
 
 type ExecError = ExecFileException & { stderr?: string };
 
@@ -35,31 +34,22 @@ const runCapture = (args: string[]): Promise<{ error: ExecFileException | null; 
         }));
     });
 
-const DURATION_RE = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/;
-
-// ffmpeg always exits non-zero when given no output, but still logs the duration to stderr first
-export const getDuration = async (input: string): Promise<number | null> => {
-    const { stderr } = await runCapture(["-i", input]);
-    const match = stderr.match(DURATION_RE);
-    if (!match) return null;
-    const [, h, m, s] = match;
-    const seconds = (Number(h) * 3600) + (Number(m) * 60) + Number(s);
-    return seconds > 0 ? seconds : null;
+// ffmpeg always exits non-zero when given no output, but still logs the
+// duration and the stream list to stderr first (see ffmpegArgs.parseProbe).
+export const probeMedia = async (input: string): Promise<MediaProbe> => {
+    const { stderr } = await runCapture(probeArgs(input));
+    return parseProbe(stderr);
 };
 
-// ffmpeg -i's stderr lists one "Stream #i:j[...]: <Type>: ..." line per stream
-const AUDIO_STREAM_RE = /Stream #\d+:\d+.*:\s*Audio/;
+export const getDuration = async (input: string): Promise<number | null> => (await probeMedia(input)).duration;
 
-export const hasAudio = async (input: string): Promise<boolean> => {
-    const { stderr } = await runCapture(["-i", input]);
-    return AUDIO_STREAM_RE.test(stderr);
-};
+export const hasAudio = async (input: string): Promise<boolean> => (await probeMedia(input)).hasAudio;
 
 // ffmpeg always exits non-zero when given no output; the stream info is on
 // stderr regardless, so read it off the thrown error instead of stdout.
 export const hasAudioSync = (input: string): boolean => {
     try {
-        execFileSync(ffmpegPath as string, ["-i", input], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync(ffmpegPath as string, probeArgs(input), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
         return false;
     } catch (error) {
         return AUDIO_STREAM_RE.test(((error as ExecError).stderr || "").toString());
@@ -83,24 +73,22 @@ const timestampsFor = (duration: number): Timestamps => ({
 
 export const FRAME_POSITIONS = ["start10s", "end10s", "pct50", "pct10"] as const;
 
-// Named after the media id, so a frame file is also its item id + ".jpg"
-// (MediaStore.findAllItemsExists and mediaPages.itemRefsForMedia rely on it).
-export const framePathFor = (input: string, position: string): string => path.join(getFramesDir(), `${mediaIdFor(input)}_${position}.jpg`);
+// Named after the media id (the file's content MD5, or the path MD5 while it is
+// still unhashed - mediaDb/mediaIdentity.ts), so a frame file is also its item
+// id + ".jpg" (MediaStore.findAllItemsExists and mediaPages.itemRefsForMedia
+// rely on it). The id is always given, never derived from a path: it changes
+// when a provisional row gets its content id.
+export const framePathFor = (mediaId: string, position: string): string => path.join(getFramesDir(), `${mediaId}_${position}.jpg`);
 
 
+// Seeks to each timestamp instead of decoding the whole video - see
+// ffmpegArgs.seekExtractArgs.
 const extractFramesFFMPEG = (
     input: string,
     frames: Array<{ seconds: number; position: "start10s" | "end10s" | "pct50" | "pct10"; path: string; }>): Promise<void> =>
         new Promise((resolve, reject) => {
     if (frames.length === 0) return resolve();
-
-    const splitLabels = frames.map((_, i) => `[v${i + 1}]`).join('');
-    const selects = frames.map((f, i) => `[v${i + 1}]select='gte(t\\,${f.seconds})'[out${i + 1}]`).join('; ');
-    const filterComplex = `[0:v]split=${frames.length}${splitLabels}; ${selects}`;
-
-    const args = ["-y", "-loglevel", "error", "-i", input, "-filter_complex", filterComplex];
-    frames.forEach((f, i) => args.push("-map", `[out${i + 1}]`, "-frames:v", "1", f.path));
-
+    const args = seekExtractArgs(input, frames);
     childProcs.track(execFile(ffmpegPath as string, args, { encoding: "utf8", timeout: EXTRACT_TIMEOUT_MS, killSignal: "SIGKILL" }, (error) => error ? reject(error) : resolve()));
 });
 
@@ -145,46 +133,54 @@ const createSemaphore = (resolveLimit: () => number): Semaphore => {
 
 const frameExtractionLimiter = createSemaphore(resolveFrameExtractionLimit);
 
-const existingFramesFor = (input: string): VideoFrame[] => FRAME_POSITIONS
-    .map(position => ({ position, path: framePathFor(input, position) }))
+const existingFramesFor = (mediaId: string): VideoFrame[] => FRAME_POSITIONS
+    .map(position => ({ position, path: framePathFor(mediaId, position) }))
     .filter(frame => fs.existsSync(frame.path));
 
 // Read-only variant of extractFrames for callers that only want whatever's
 // already been extracted (e.g. the duplicates grid's frame-collage
 // thumbnail) - never spawns ffmpeg, so it's safe to call on every render.
-export const frameSetForMedia = (localPath: string): VideoFrame[] => existingFramesFor(localPath);
+export const frameSetForMedia = (mediaId: string): VideoFrame[] => existingFramesFor(mediaId);
+
+export interface ExtractedVideo {
+    frames: VideoFrame[];
+    // From the same probe that gave the duration - no second ffmpeg run.
+    hasAudio: boolean;
+}
 
 // Returns [{ position, path, seconds }] for frames it managed to extract; skips ones ffmpeg can't produce.
 // Always probes duration (even when every frame is already cached on disk) since that's the only
-// source for each frame's timestamp - a single "ffmpeg -i" duration probe is far cheaper than the
-// filter_complex extraction it lets us skip, so the re-scan fast path stays cheap either way.
-export const extractFrames = async (input: string): Promise<VideoFrame[]> => {
-    const cached = existingFramesFor(input);
+// source for each frame's timestamp - a single "ffmpeg -i" probe is far cheaper than the
+// extraction it lets us skip, so the re-scan fast path stays cheap either way.
+export const extractFramesAndProbe = async (input: string, mediaId: string): Promise<ExtractedVideo> => {
+    const cached = existingFramesFor(mediaId);
 
     await frameExtractionLimiter.acquire();
     try {
-        const duration = await getDuration(input);
-        if (!duration) return [];
+        const { duration, hasAudio: audio } = await probeMedia(input);
+        if (!duration) return { frames: [], hasAudio: audio };
 
         const timestamps = timestampsFor(duration);
         const withSeconds = (frame: VideoFrame): VideoFrame => ({ ...frame, seconds: timestamps[frame.position as keyof Timestamps] });
 
-        if (cached.length === FRAME_POSITIONS.length) return cached.map(withSeconds);
+        if (cached.length === FRAME_POSITIONS.length) return { frames: cached.map(withSeconds), hasAudio: audio };
 
         ensureFramesDir();
         const frames: VideoFrame[] = cached.map(withSeconds);
 
         const all = FRAME_POSITIONS
             .filter(position => !cached.some(f => f.position === position))
-            .map(position => ({ position, path: framePathFor(input, position) }))
+            .map(position => ({ position, path: framePathFor(mediaId, position) }))
             .map(position => ({ ...position, seconds: timestamps[position.position] }));
 
         frames.push(...await getFramesFromFfmpeg(input, all));
-        return frames;
+        return { frames, hasAudio: audio };
     } finally {
         frameExtractionLimiter.release();
     }
 };
+
+export const extractFrames = async (input: string, mediaId: string): Promise<VideoFrame[]> => (await extractFramesAndProbe(input, mediaId)).frames;
 
 async function getFramesFromFfmpeg(
     input: string,

@@ -60,7 +60,7 @@ export const MediaIMG: React.FC<TheMediaProps> = ({ media, lastClickedEvent,
     }
 
     const mouseMoveOpen = (event: React.MouseEvent<HTMLDivElement, MouseEvent>) => {
-        if (event.ctrlKey && !event.shiftKey)
+        if (event.shiftKey && !event.ctrlKey)
             openPreview()
     }
 
@@ -68,12 +68,13 @@ export const MediaIMG: React.FC<TheMediaProps> = ({ media, lastClickedEvent,
         handleOpenPreview(media)
     }
     const config = useSelector(configurationsSelector)
-    return <ThePhoto id={`media-${media.id}`} onMouseMove={mouseMoveOpen}>
+    return <ThePhoto id={`media-${media.id}`}>
         {/* <img src={media.media} /> */}
         <ImageMaloi 
                 size={config.pxzoom} 
                 draggable={false}
                 width={config.pxzoom} 
+                onMouseMove={mouseMoveOpen}
                 onClick={(val) => changeCkecked(val)} 
                 src={toMediaUrl(media.media)}  
                 title={`${media.path}\n${prettifySizeF(media.size)} ${media.id} ${media.screenIndex}`}  ></ImageMaloi>

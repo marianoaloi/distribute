@@ -5,7 +5,7 @@
 // starts, not just from wherever this happened to be required.
 import { redirectToActiveFolder } from "./logging/AppLog";
 
-import { app, BrowserWindow, ipcMain, dialog, Menu, protocol, IpcMainEvent, MenuItemConstructorOptions, OpenDialogOptions } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, Menu, protocol, shell, IpcMainEvent, MenuItemConstructorOptions, OpenDialogOptions } from "electron";
 import path from "path";
 import fs from "fs";
 import installExtension, { REACT_DEVELOPER_TOOLS, REDUX_DEVTOOLS } from "electron-devtools-installer";
@@ -20,21 +20,33 @@ protocol.registerSchemesAsPrivileged([
 
 import os from 'os';
 import * as util from "./util";
-import { moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
+import { getActiveRoot, getTmpRoot, hasActiveFolder, moveTargetFor, setActiveFolder, TMP_FOLDER_NAME } from "./DirectorioCache";
 import * as duplicateFinder from "./compareImg/duplicateFinder";
 import * as compareImgStore from "./compareImg/HashStore";
 import * as dbImport from "./compareImg/dbImport";
+import { matchedFramesForGroups } from "./compareImg/matchedFrames";
+import { parseMatchedFramesRequest } from "./compareImg/matchedFramesMath";
 import { hashFor } from "./thumbnails/cache";
 import * as onnxDetector from "./objectDetection/onnxDetector";
 import * as MediaStore from "./mediaDb/MediaStore";
-import { readMaloi, applyMaloi, splitClassNames } from "./objectDetection/maloi";
+import { createFolderSettingsSaver } from "./mediaDb/folderSettings";
+import { readMaloi, applyMaloi, splitClassNames, readDetectionSet, saveDetectionSet, type DetectionSet } from "./objectDetection/maloi";
+import { exportYoloDataset, parseYoloExportRequest, YOLO_EXPORT_FOLDER } from "./objectDetection/yoloExport";
 import * as superPipeline from "./pipeline/superPipeline";
 import * as pipelineRun from "./pipeline/PipelineRun";
 import * as ThumbnailService from "./thumbnails/ThumbnailService";
 import * as undoStack from "./undo/UndoStack";
 import * as sortMediaByKind from "./organize/sortMediaByKind";
-import { framePathFor, frameSetForMedia } from "./compareImg/videoFrames";
+import { frameSetForMedia } from "./compareImg/videoFrames";
+import type { IdChanges } from "./mediaDb/backfill";
+import { freeTarget } from "./mediaDb/duplicateMove";
 import type { DetectionBox, DetectMediaRef, DetectObjectsPayload, StreamMediaItem } from "./types/domain";
+import type { RemoteSource } from "./types/remote";
+import { registerRemoteIpc } from "./remote/ipc";
+import type { RemoteIpcHandle } from "./remote/ipc";
+import { createRunner } from "./remote/runner";
+import { connect as connectRemote } from "./remote/sshSession";
+import { realPlannerDeps, realRunDeps } from "./remote/realDeps";
 
 const transformDataStreaming = util.transformDataStreaming;
 
@@ -73,6 +85,10 @@ interface SaveDetectionSizePayload {
 // dedicated channel (not an alert/dialog) so the renderer decides how to
 // show it - see pipelineRejected in redux/slices/pipeline.
 const rejectIfBusy = (): boolean => {
+    if (remoteBusy()) {
+        mainWindow!.webContents.send("pipelineRejected", { message: "A remote transfer is running - wait for it to finish." });
+        return true;
+    }
     if (!pipelineRun.isRunning()) return false;
     mainWindow!.webContents.send("pipelineRejected", {
         message: `Still running "${pipelineRun.currentKind()}" - wait for it to finish before starting another long operation.`,
@@ -112,6 +128,18 @@ const menuTemplate = (): MenuItemConstructorOptions[] => [
             { role: 'forceReload' },
             { role: 'toggleDevTools' },
         ]
+    },
+    {
+        label: 'Remote',
+        submenu: ([
+            ['Get Files by Algorithm', 'algorithm'],
+            ['Download Files by List', 'list'],
+            ['Download Sample by Query', 'sample'],
+        ] as Array<[string, RemoteSource]>).map(([label, source]) => ({
+            label,
+            enabled: !pipelineRun.isRunning() && !remoteBusy(),
+            click: () => { mainWindow?.webContents.send("remoteOpenScreen", { source }); },
+        })),
     },
     {
         label: 'Work',
@@ -158,6 +186,10 @@ const menuTemplate = (): MenuItemConstructorOptions[] => [
 
 ];
 
+function remoteBusy(): boolean {
+    return remoteApi.isRunning();
+}
+
 const updateMenu = (): void => {
     try {
         const menu = Menu.buildFromTemplate(menuTemplate());
@@ -180,6 +212,41 @@ pipelineRun.configure({
 });
 
 let mainWindow: BrowserWindow | null;
+
+// The opened folder's UI settings, one JSON row of its index.db (see
+// mediaDb/folderSettings.ts). Written a moment after the last change, and
+// flushed before every folder switch and before the app closes.
+const folderSettings = createFolderSettingsSaver({
+    store: { read: MediaStore.getFolderSettings, write: MediaStore.saveFolderSettings },
+    canWrite: hasActiveFolder,
+});
+
+// Right after a folder switch: its saved settings to the renderer. A folder
+// with none sends nothing, so the current settings stay.
+const sendFolderSettings = (): void => {
+    const settings = folderSettings.load();
+    if (settings && mainWindow) mainWindow.webContents.send("folderSettingsLoaded", settings);
+};
+
+// The Remote menu (remote/): a run copies and verifies files of a server, and
+// the duplication resolver then removes the originals there, so it must not
+// overlap a pipeline run, and the app must not quit mid-transfer without
+// cancelling it.
+const remoteApi: RemoteIpcHandle = registerRemoteIpc({
+    ipcMain, dialog, shell,
+    getWindow: () => mainWindow,
+    isBusy: () => pipelineRun.isRunning(),
+    onStateChange: () => updateMenu(),
+    connect: connectRemote,
+    plannerDeps: realPlannerDeps(),
+    runner: createRunner(realRunDeps(connectRemote, (destRoot) => {
+        // The app's global index handle may point at the destination folder: release it so the import owns the file.
+        if (path.resolve(getActiveRoot()) === path.resolve(destRoot)) {
+            folderSettings.flush();
+            compareImgStore.closeConnection();
+        }
+    })),
+});
 let fileGlobal: string | undefined;
 function createWindow(): void {
     try {
@@ -262,11 +329,15 @@ app.on("ready", () => {
 });
 
 app.on("window-all-closed", function () {
+    // On Windows/Linux this exits right away, without before-quit.
+    folderSettings.flush();
     if (isMac) app.quit();
     else process.exit(0);
 });
 
 app.on('before-quit', () => {
+    folderSettings.flush();
+    remoteApi.cancelForQuit();
     if (mainWindow) {
         mainWindow.removeAllListeners('close');
         mainWindow.close();
@@ -286,11 +357,14 @@ ipcMain.on("open", () => {
     if (fileGlobal) options.defaultPath = fileGlobal;
     dialog.showOpenDialog(options).then(file => {
         if (!file.canceled) {
+            // Pending settings belong to the folder being left.
+            folderSettings.flush();
             fileGlobal = file.filePaths[0];
             setActiveFolder(fileGlobal);
             redirectToActiveFolder();
             compareImgStore.closeConnection();
             resetUndoForNewFolder();
+            sendFolderSettings();
         }
         openfile();
     }).catch(err => {
@@ -298,6 +372,11 @@ ipcMain.on("open", () => {
     })
         .finally();
 
+});
+
+// A settings snapshot, sent by the renderer only when a setting changed.
+ipcMain.on("saveFolderSettings", (event: IpcMainEvent, settings: unknown) => {
+    folderSettings.queue(settings);
 });
 
 ipcMain.on("process", async (event: IpcMainEvent, data: ProcessPayload) => {
@@ -416,6 +495,7 @@ const guiSuperContext: superPipeline.SuperContext = {
         detectionProgress: (p) => mainWindow!.webContents.send("detectionProgress", p),
         detectionsComplete: (result) => mainWindow!.webContents.send("detectionsComplete", DETECTION_COMPLETE_PAYLOAD[result]),
         duplicates: (groups) => mainWindow!.webContents.send("duplicatesFound", groups),
+        idsChanged: (changes) => notifyIdsChanged(changes),
     },
 };
 
@@ -629,7 +709,7 @@ ipcMain.on("getMediaFrames", (event: IpcMainEvent, data: { medias?: DetectMediaR
             .map((media) => {
                 const state = mediaState.get(media.id);
                 if (!state) return null;
-                const frames = frameSetForMedia(state.localPath).map((f) => f.path);
+                const frames = frameSetForMedia(media.id).map((f) => f.path);
                 return frames.length > 0 ? { id: media.id, frames, frameBoxes: frameBoxesById.get(media.id) || {} } : null;
             })
             .filter((item): item is { id: string; frames: string[]; frameBoxes: Record<string, DetectionBox[]> } => item !== null);
@@ -637,6 +717,24 @@ ipcMain.on("getMediaFrames", (event: IpcMainEvent, data: { medias?: DetectMediaR
     } catch (error) {
         console.error("getMediaFrames failed", error);
         mainWindow!.webContents.send("mediaFramesFound", { items: [], error: (error as Error).message });
+    }
+});
+
+// The frames that made each duplicate group on the grid's page (frame
+// highlight - compareImg/matchedFrames.ts). Read-only. A newer request (page
+// or algorithm changed) stops the older one, which then sends nothing.
+let latestMatchedFramesRequest = 0;
+ipcMain.on("getMatchedFrames", async (event: IpcMainEvent, data: unknown) => {
+    const request = parseMatchedFramesRequest(data);
+    if (!request) return;
+    latestMatchedFramesRequest = request.requestId;
+    const { algorithm, requestId } = request;
+    try {
+        const items = await matchedFramesForGroups(algorithm, request.groups, () => latestMatchedFramesRequest !== requestId);
+        if (items) mainWindow!.webContents.send("matchedFramesFound", { algorithm, requestId, items });
+    } catch (error) {
+        console.error("getMatchedFrames failed", error);
+        mainWindow!.webContents.send("matchedFramesFound", { algorithm, requestId, items: {} });
     }
 });
 
@@ -658,6 +756,22 @@ ipcMain.on("rebuildIndex", () => { if (!rejectIfBusy()) rebuildIndex(); });
 // "open recursively" button) never sets this, so it stays a no-op for them.
 let superExecutionInProgress = false;
 
+// The classes, groups, focus and unfocus the super run was started with, read
+// right after its model pick (a .maloi pick saves them into the folder that
+// was open then). notifyMediaLoadComplete saves them into the scanned folder.
+// null when they could not be read: only the class list is carried over then.
+let superDetectionSet: DetectionSet | null = null;
+
+const readActiveDetectionSet = (): DetectionSet | null => {
+    try {
+        MediaStore.ensureReady();
+        return readDetectionSet(onnxDetector.getClassNames(), MediaStore);
+    } catch (error) {
+        console.error("could not read the detection classes, groups, focus and unfocus", error);
+        return null;
+    }
+};
+
 // pipelineRun's stage list for the loadSuperRecursive chain - order matches
 // the awaits in runSuperExecutionPipeline below. "scan" itself has no
 // tracked progress (the folder walk's file count isn't known upfront, and
@@ -675,6 +789,21 @@ const SUPER_BACKGROUND_KIND = "Load super background";
 // renderer until flushBackgroundMedia. null for every other run (including
 // plain "Load recursive"), in which case streamingMedia sends straight through.
 let backgroundMediaBuffer: StreamMediaItem[] | null = null;
+
+// The hash pass can re-key a media (a file that was unreadable at scan time
+// gets its content id) or drop one (an exact duplicate, moved to tmp/R). Tiles
+// the renderer - or the background buffer - already holds follow along, so none
+// is left under an id the database no longer has.
+const notifyIdsChanged = (changes: IdChanges): void => {
+    const renamed = new Map(changes.renamed.map(c => [c.id, c.newId]));
+    const removed = new Set(changes.removed);
+    if (backgroundMediaBuffer) {
+        backgroundMediaBuffer = backgroundMediaBuffer
+            .filter(item => !removed.has(item.id))
+            .map(item => (renamed.has(item.id) ? { ...item, id: renamed.get(item.id) as string } : item));
+    }
+    mainWindow?.webContents.send("mediaIdsChanged", changes);
+};
 
 // Max items per "loadMedias" send when flushing the background buffer
 // ("loadMedias" appends in the renderer, so chunking is safe).
@@ -751,6 +880,20 @@ ipcMain.on("exportDatabase", async () => {
     }
 });
 
+// Exports the renderer's loaded media and their boxes as a YOLO dataset into
+// <opened folder>/tmp/detection (objectDetection/yoloExport.ts). Copies files
+// only - no index.db access - so it doesn't need the rejectIfBusy lock.
+ipcMain.on("exportYoloDataset", async (event: IpcMainEvent, data: unknown) => {
+    try {
+        if (!hasActiveFolder()) throw new Error("Open a folder first");
+        const result = await exportYoloDataset(parseYoloExportRequest(data), path.join(getTmpRoot(), YOLO_EXPORT_FOLDER));
+        mainWindow!.webContents.send("yoloDatasetExported", result);
+    } catch (error) {
+        console.error("exportYoloDataset failed", error);
+        mainWindow!.webContents.send("yoloDatasetExported", { error: (error as Error).message });
+    }
+});
+
 // Compares another folder's exported index against the live one (readonly —
 // nothing is merged into index.db) and streams each matched external file to
 // the renderer as a transient "imported" fake item, so the duplicates page
@@ -786,56 +929,100 @@ ipcMain.on("verifyOpen", async () => {
         }
 });
 
-// Reports whether a single media's file operation actually finished on
-// disk, so the renderer can mark it moved/deleted only once that's true
-// instead of assuming success the moment the button was clicked (a failed
-// move used to silently vanish the item from the grid while the file stayed
-// put in the source folder).
-const reportFileProcessed = (
-    media: MoveFileEntry,
-    onlyCopy: boolean,
-    destination: string,
-    dest: string,
-    batchId: string | undefined,
-    error?: NodeJS.ErrnoException | Error | null,
-): void => {
-    if (error) console.error(onlyCopy ? "Copy failed for" : "Move failed for", media.path, "-", error);
+interface FileProcessedResult {
+    id: string;
+    onlyCopy: boolean;
+    success: boolean;
+    destination?: string;
+    error?: string;
+}
 
-    // Only a MOVE records where the media now lives: a copy leaves the source
-    // in place, so the media itself never went anywhere. Written here rather
-    // than when the button was clicked, for the same reason the renderer only
-    // hides the tile here - until the rename returns, nothing has moved.
-    if (!error && !onlyCopy) {
-        try {
-            MediaStore.setFuturePosition(media.id, destination, batchId ?? null);
-        } catch (dbError) {
-            // The file HAS moved at this point; failing to record where would
-            // be worth knowing about, but must not turn a successful move into
-            // a reported failure.
-            console.error("Could not record futurePosition for", media.path, "-", dbError);
-        }
-        if (batchId) {
-            // previousFuturePosition is null here: this path only ever moves a
-            // media out of its localPath origin, so undoing it returns the file
-            // to localPath and clears futurePosition entirely.
-            undoStack.recordMove(batchId, dest, {
-                mediaId: media.id,
-                from: media.path,
-                to: destination,
-                previousFuturePosition: null,
-            });
-            scheduleUndoUiRefresh();
-        }
+interface MovedFile {
+    media: MoveFileEntry;
+    destination: string;
+}
+
+// While a move is still running (long cross-volume copies), the files that
+// already finished are sent together this often, so the grid shows progress.
+const FILES_PROCESSED_FLUSH_MS = 300;
+
+// Only a MOVE records where the media now lives: a copy leaves the source in
+// place, so the media itself never went anywhere. Written once the rename
+// returned rather than when the button was clicked, for the same reason the
+// renderer only hides the tile then - until then, nothing has moved.
+const recordMoves = (moved: MovedFile[], dest: string, batchId: string | undefined): void => {
+    if (moved.length === 0) return;
+    try {
+        MediaStore.setFuturePositions(moved.map(m => ({ id: m.media.id, futurePosition: m.destination })), batchId ?? null);
+    } catch (dbError) {
+        // The files HAVE moved at this point; failing to record where would be
+        // worth knowing about, but must not turn successful moves into
+        // reported failures.
+        console.error("Could not record futurePosition for", moved.length, "moved file(s) -", dbError);
     }
-
-    mainWindow!.webContents.send("fileProcessed", {
-        id: media.id,
-        onlyCopy,
-        success: !error,
-        destination: error ? undefined : destination,
-        error: error ? error.message : undefined,
-    });
+    if (!batchId) return;
+    // previousFuturePosition is null here: this path only ever moves a media
+    // out of its localPath origin, so undoing it returns the file to localPath
+    // and clears futurePosition entirely.
+    moved.forEach(({ media, destination }) => undoStack.recordMove(batchId, dest, {
+        mediaId: media.id,
+        from: media.path,
+        to: destination,
+        previousFuturePosition: null,
+    }));
+    scheduleUndoUiRefresh();
 };
+
+// Collects the outcome of one "process" request as its per-file fs callbacks
+// land and passes them on in batches: one DB transaction and ONE
+// "filesProcessed" message (so one Redux update and one grid render) per
+// batch, instead of one of each per file - which kept the renderer busy long
+// after the files had already moved on disk. Everything left is sent the
+// moment the last file reports; a slow move also flushes every
+// FILES_PROCESSED_FLUSH_MS meanwhile.
+//
+// Each result says whether that file operation actually finished on disk, so
+// the renderer marks a media moved only once that's true instead of assuming
+// success the moment the button was clicked (a failed move used to silently
+// vanish the item from the grid while the file stayed put in the source
+// folder).
+const createMoveReporter = (onlyCopy: boolean, dest: string, batchId: string | undefined, expected: number) => {
+    let results: FileProcessedResult[] = [];
+    let moved: MovedFile[] = [];
+    let remaining = expected;
+    let timer: NodeJS.Timeout | null = null;
+
+    const flush = (): void => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (results.length === 0) return;
+        const sent = results;
+        const filed = moved;
+        results = [];
+        moved = [];
+        recordMoves(filed, dest, batchId);
+        mainWindow?.webContents.send("filesProcessed", sent);
+    };
+
+    return (media: MoveFileEntry, destination: string, error?: NodeJS.ErrnoException | Error | null): void => {
+        if (error) console.error(onlyCopy ? "Copy failed for" : "Move failed for", media.path, "-", error);
+        results.push({
+            id: media.id,
+            onlyCopy,
+            success: !error,
+            destination: error ? undefined : destination,
+            error: error ? error.message : undefined,
+        });
+        if (!error && !onlyCopy) moved.push({ media, destination });
+        remaining--;
+        if (remaining <= 0) flush();
+        else if (!timer) timer = setTimeout(flush, FILES_PROCESSED_FLUSH_MS);
+    };
+};
+
+// Destinations promised to moves still in flight (they are async, so the disk
+// does not show them yet): two files of one batch with the same name must not
+// pick the same free name.
+const reservedMoveTargets = new Set<string>();
 
 const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileEntry[], batchId?: string): void => {
     if (process.env.FixFiles) {
@@ -846,21 +1033,35 @@ const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileE
     // Imported fake items point at files in OTHER folders (database import
     // feature) — they exist only to inform the move decision, never to be
     // moved themselves.
-    data.filter(f => f.checked === bol && !f.imported).forEach(media => {
+    const medias = data.filter(f => f.checked === bol && !f.imported);
+    if (medias.length === 0) return;
+    const reportFileProcessed = createMoveReporter(onlyCopy, dest, batchId, medias.length);
+    medias.forEach(media => {
         // <folder>/tmp/<dest>/<subfolder below the opened folder>/<file>, so
         // same-named files from different subfolders of a recursive load never
         // overwrite each other (family/2006/a.jpg -> tmp/L/family/2006/a.jpg).
-        const destination = moveTargetFor(fileGlobal as string, dest, media.path);
-        fs.mkdirSync(path.dirname(destination), { recursive: true });
-        const report = (error?: NodeJS.ErrnoException | Error | null) =>
-            reportFileProcessed(media, onlyCopy, destination, dest, batchId, error);
+        // Never onto an existing file (an auto-moved duplicate in tmp/R, a
+        // same-named file from an earlier move): "name (1).ext" instead.
+        let destination: string;
+        try {
+            destination = freeTarget(moveTargetFor(fileGlobal as string, dest, media.path), reservedMoveTargets);
+            fs.mkdirSync(path.dirname(destination), { recursive: true });
+        } catch (error) {
+            reportFileProcessed(media, moveTargetFor(fileGlobal as string, dest, media.path), error as Error);
+            return;
+        }
+        reservedMoveTargets.add(destination);
+        const report = (error?: NodeJS.ErrnoException | Error | null) => {
+            reservedMoveTargets.delete(destination);
+            reportFileProcessed(media, destination, error);
+        };
 
         if (!fs.existsSync(media.path)) {
             report(new Error("Source file no longer exists"));
             return;
         }
         if (onlyCopy) {
-            fs.copyFile(media.path, destination, (err) => {
+            fs.copyFile(media.path, destination, fs.constants.COPYFILE_EXCL, (err) => {
                 report(err);
             });
         } else {
@@ -871,7 +1072,7 @@ const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileE
                     return;
                 }
                 // rename cannot cross volumes: fall back to copy + delete
-                fs.copyFile(media.path, destination, (copyErr) => {
+                fs.copyFile(media.path, destination, fs.constants.COPYFILE_EXCL, (copyErr) => {
                     if (copyErr) {
                         report(copyErr);
                         return;
@@ -936,11 +1137,12 @@ const notifyUndoAvailable = (): void => {
     });
 };
 
-// A move reports one file at a time, and the undo label only ever changes by
-// its count - rebuilding the whole application menu per file would mean
-// hundreds of Menu.setApplicationMenu calls for one click. Collapsing the
-// burst into a single refresh costs at most one frame of staleness on a
-// menu the user cannot be reading mid-move anyway.
+// A move reports its files in batches (and a split move is two requests), and
+// the undo label only ever changes by its count - rebuilding the whole
+// application menu per batch would still mean several Menu.setApplicationMenu
+// calls for one click. Collapsing the burst into a single refresh costs at
+// most one frame of staleness on a menu the user cannot be reading mid-move
+// anyway.
 let undoUiRefreshPending: NodeJS.Timeout | null = null;
 const scheduleUndoUiRefresh = (): void => {
     if (undoUiRefreshPending) return;
@@ -993,6 +1195,8 @@ const streamingMedia = (data: string[], root: string, complete: () => void): voi
         data,
         root,
         (mediaReady: StreamMediaItem[]) => {
+            // Empty batches are only the scan's keep-alive while it hashes.
+            if (mediaReady.length === 0 && !backgroundMediaBuffer) return;
             if (backgroundMediaBuffer) { bufferBackgroundMedia(backgroundMediaBuffer, mediaReady); return; }
             mainWindow!.webContents.send("loadMedias", mediaReady);
         },
@@ -1001,7 +1205,9 @@ const streamingMedia = (data: string[], root: string, complete: () => void): voi
             if (backgroundMediaBuffer) { bufferBackgroundMedia(backgroundMediaBuffer, [mediaLazy]); return; }
             mainWindow!.webContents.send("addOneMedia", mediaLazy);
         },
-        complete
+        complete,
+        {},
+        { onIdsChanged: notifyIdsChanged },
     );
 };
 
@@ -1023,8 +1229,9 @@ const zoomImg = async (zoom: number): Promise<void> => {
 
 // Folders inside <folder>/tmp that are not move destinations: L and R are the
 // renderer's built-in buttons (folders slice), the rest hold app data
-// (compareImg's hashIndex, video/thumbnail frames, electron-log's logs).
-const SYSTEM_TMP_FOLDERS = new Set(["L", "R", "frames", "hashIndex", "logs"]);
+// (compareImg's hashIndex, video/thumbnail frames, electron-log's logs, the
+// exported YOLO dataset).
+const SYSTEM_TMP_FOLDERS = new Set(["L", "R", "frames", "hashIndex", "logs", YOLO_EXPORT_FOLDER]);
 
 // One button per destination folder moveFile created in <folder>/tmp.
 const loadFolders = async (): Promise<void> => {
@@ -1085,11 +1292,14 @@ const loadRecursive = async (): Promise<void> => {
 // Shared by the "Load recursive" dialog and a folder dropped from the OS onto
 // the window: makes rootFolder the active folder and scans it recursively.
 const startRecursiveScan = (rootFolder: string): void => {
+    // Pending settings belong to the folder being left.
+    folderSettings.flush();
     setActiveFolder(rootFolder);
     redirectToActiveFolder();
     fileGlobal = rootFolder;
     compareImgStore.closeConnection();
     resetUndoForNewFolder();
+    sendFolderSettings();
 
     mainWindow!.webContents.send("cleanGrid");
     mainWindow!.webContents.send("mediaLoadStart");
@@ -1135,6 +1345,7 @@ const startSuperExecution = async (kind: string, background: boolean): Promise<v
     // recursive while the first click's model dialog is still open" - not
     // just the scan/index/detect/duplicates stages that follow it.
     if (!pipelineRun.begin(kind, SUPER_STAGES)) return;
+    superDetectionSet = readActiveDetectionSet();
     if (background) backgroundMediaBuffer = [];
     pipelineRun.startStage("scan");
     updateMenu();
@@ -1158,6 +1369,7 @@ const loadSuperBackground = (): Promise<void> => startSuperExecution(SUPER_BACKG
 const cancelSuperExecutionIfPending = (): void => {
     if (!superExecutionInProgress) return;
     superExecutionInProgress = false;
+    superDetectionSet = null;
     backgroundMediaBuffer = null;
     pipelineRun.cancel("No folder chosen");
     updateMenu();
@@ -1184,10 +1396,29 @@ const notifyMediaLoadComplete = (): void => {
         // here, now that the correct folder's DB is the one open (from this
         // scan's own MediaStore.ensureReady calls) and right before the
         // pipeline reads/writes it - saveDetectionClasses/getOrCreateModelPath
-        // are both idempotent so this is safe to redo.
-        MediaStore.ensureReady();
-        MediaStore.saveDetectionClasses(onnxDetector.getClassNames());
-        if (onnxDetector.getModelPath()) MediaStore.getOrCreateModelPath(onnxDetector.getModelPath() as string);
+        // are both idempotent so this is safe to redo. The groups, focus and
+        // unfocus go with the classes (their ids index into that list), and
+        // the detector gets the run's classes back: opening the detection
+        // grid during the scan reloads the scanned folder's old list into it.
+        const set = superDetectionSet;
+        superDetectionSet = null;
+        try {
+            MediaStore.ensureReady();
+            if (set) {
+                saveDetectionSet(set, MediaStore);
+                onnxDetector.setClassNames(set.classNames);
+            } else {
+                MediaStore.saveDetectionClasses(onnxDetector.getClassNames());
+            }
+            if (onnxDetector.getModelPath()) MediaStore.getOrCreateModelPath(onnxDetector.getModelPath() as string);
+            mainWindow!.webContents.send("detectionClassesLoaded", { names: onnxDetector.getClassNames(), groups: MediaStore.getDetectionGroups(), focus: MediaStore.getDetectionFocus(), unfocus: MediaStore.getDetectionUnfocus() });
+        } catch (error) {
+            // Without this the pipeline would stay "running" with nothing left to end it.
+            console.error("could not save the model's classes into the scanned folder", error);
+            flushBackgroundMedia();
+            pipelineRun.fail(`Could not save the model's classes into the scanned folder: ${(error as Error).message}`);
+            return;
+        }
         runSuperExecutionPipeline().catch(error => {
             // runSuperExecutionPipeline already reports failures through
             // pipelineRun.fail internally - this catch only guards against a

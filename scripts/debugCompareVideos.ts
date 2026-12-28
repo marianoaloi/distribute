@@ -17,6 +17,7 @@ import crypto from "crypto";
 import { Jimp } from "jimp";
 
 import { extractFrames, FRAME_POSITIONS } from "../compareImg/videoFrames";
+import { fileMd5Sync } from "../hashing/fileHash";
 import {
     toBaseImage,
     greyscaleChannel,
@@ -117,7 +118,7 @@ interface VideoResult {
 // hash values keyed the same way HashStore/duplicateFinder key them.
 const processVideo = async (videoPath: string, label: string, outDir: string): Promise<VideoResult> => {
     const stem = safeStem(videoPath);
-    const frames = await extractFrames(videoPath);
+    const frames = await extractFrames(videoPath, fileMd5Sync(videoPath) ?? stem);
     if (frames.length === 0) {
         console.warn(`[${label}] no frames could be extracted from ${videoPath} (corrupt file? ffmpeg missing?)`);
     }

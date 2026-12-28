@@ -1,15 +1,17 @@
 import { forwardRef, SyntheticEvent, useEffect, useImperativeHandle, useRef, useState } from "react"
 import { Media } from "../entity/Media"
 import { prettifySizeF } from "./media"
-import { ModalBox, MediaPresentation, VideoPresentation, ImgPresentation, ImgWrapper, MediaControllersCSS, FoldersZoom, MuteIcon, InfoBox, ZoomHeader, VideoProgress, FramesPanel, FrameTile, ZoomClassesResume } from "./modalZoom.styled"
+import { ModalBox, MediaPresentation, VideoPresentation, ImgPresentation, ImgWrapper, MediaControllersCSS, FoldersZoom, MuteIcon, InfoBox, ZoomHeader, VideoBar, VideoProgress, FramesPanel, FrameTile, ZoomClassesResume } from "./modalZoom.styled"
 import { IconButton, Slider, Modal } from "@mui/material"
 import { toMediaUrl } from "../lib/mediaUrl"
-import { ArrowBackIos, ArrowForwardIos, CleaningServices, Label, ContentCopy, Check, Image, CenterFocusStrong, FilterCenterFocus } from "@mui/icons-material"
+import { ArrowBackIos, ArrowForwardIos, CleaningServices, Label, ContentCopy, Check, Image, CenterFocusStrong, FilterCenterFocus, PlayArrow, Pause } from "@mui/icons-material"
 import { updateArrayItem, useDispatch, useSelector, selectDetections, selectMediaFrames, selectMediaFrameBoxes, GetMediaFrames } from "../lib/redux"
-import { configurationsSelector, setVideoPlaybackRate, setVideoVolume } from "../lib/redux/slices/configurations"
+import { configurationsSelector, setFitToScreen, setVideoPlaybackRate, setVideoVolume } from "../lib/redux/slices/configurations"
 import { DetectionBoxOutline, DetectionBoxLabel } from "./objectDetectionGrid.styled"
 import { classCounts, useClassResumeMark } from "./classFilter"
 import { useClassesFocus } from "./zoomClassesFocus"
+import { imageStyles } from "./imageFit"
+import { isTypingTarget, keepArrowsForPaging } from "./zoomKeys"
 
 interface ModalZoomMethods {
     chamgeImageClass: () => void,
@@ -47,6 +49,9 @@ const nextVolumeLevel = (volume: number, direction: 1 | -1): number => {
         : VOLUME_LEVELS.filter(level => level < volume - eps).pop() ?? VOLUME_LEVELS[0]
 }
 
+// Key 5's fast speed, switched with normal speed.
+const FAST_PLAYBACK_RATE = 10
+
 // defaultPlaybackRate too: loading the next video into the same <video>
 // resets playbackRate to it.
 const applyPlaybackRate = (video: HTMLVideoElement, playbackRate: number): void => {
@@ -58,7 +63,6 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
     ({ mediaWithPreview, handleExternalClose, openModal, onNext, onPrev, classesGroup }, ref) => {
 
         const imgRef = useRef<HTMLImageElement | null>(null)
-        const divImgRef = useRef<HTMLDivElement | null>(null)
         const videoRef = useRef<HTMLVideoElement | null>(null)
         const dispatch = useDispatch();
         const config = useSelector(configurationsSelector)
@@ -71,6 +75,8 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         const [volumeLevel, setVolumeLevel] = useState(0);
         const [currentTime, setCurrentTime] = useState(0);
         const [duration, setDuration] = useState(0);
+        // Follows the video's play/pause events, whatever started or stopped it.
+        const [playing, setPlaying] = useState(false);
         const [showDetections, setShowDetections] = useState(false);
         const toggleDetections = () => setShowDetections(v => !v)
         // Video/GIF detection runs on the 4 extracted frames (start10s, end10s,
@@ -105,6 +111,13 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         // Header toggles / W (all classes) and E (.maloi focus classes only), kept in the configuration so they
         // carry to the next media: show only the area spanned by those boxes, zoom slider / Ctrl+wheel on top. Images/GIFs only.
         const classesFocus = useClassesFocus(!!openModal, detectedObjects, toMediaUrl(mediaWithPreview.path), imageZoom)
+        // Images open fitted into the screen (a big one shrinks, the zoom applies
+        // on top); the CleaningServices button / its key switches to the real size
+        // and back. Kept in the configuration: carries to the next media and is
+        // saved with the folder's settings.
+        const fitToScreen = config.fitToScreen
+        const toggleFitToScreen = () => dispatch(setFitToScreen(!fitToScreen))
+        const plainImage = imageStyles(classesFocus.naturalSize, classesFocus.view, imageZoom, fitToScreen)
 
         // Floor of 0.001 (0.1%) rather than 0, same as minVolume: a 0 would be
         // persisted (saveVideoVolume) and open every next video silent.
@@ -118,18 +131,18 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         // ev.key, told apart by ev.code) and Ctrl+'+' / Ctrl+'-' are left alone -
         // those are the grid thumbnail zoom menu accelerators (app.ts) - and so
         // is typing in a text field (e.g. FoldersZoom's new-folder name).
-        // 5 plays the video at 10x speed and 1 back at normal speed (main row
-        // or numpad), kept for the next video like the volume (saveVideoPlaybackRate).
-        // The grids' own "1" (toggle the video controls) still runs.
+        // 5 (main row or numpad) switches the video between normal speed and
+        // 10x - any other speed (the native controls' menu) goes to 10x - and a
+        // held 5 switches once. Kept for the next video like the volume
+        // (saveVideoPlaybackRate). "1" is the grids' own: toggle the video controls.
         useEffect(() => {
             if (!openModal || !mediaWithPreview.mime.includes('video')) return
             const onKeyDown = (ev: KeyboardEvent) => {
                 if (ev.ctrlKey || ev.altKey || ev.metaKey) return
-                const target = ev.target as HTMLElement | null
-                if (target?.closest?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]')) return
-                const playbackRate = ev.key === '5' ? 10 : ev.key === '1' ? 1 : undefined
-                if (playbackRate !== undefined) {
-                    if (videoRef.current) applyPlaybackRate(videoRef.current, playbackRate)
+                if (isTypingTarget(ev.target)) return
+                if (ev.key === '5') {
+                    const video = videoRef.current
+                    if (video && !ev.repeat) applyPlaybackRate(video, video.playbackRate === FAST_PLAYBACK_RATE ? 1 : FAST_PLAYBACK_RATE)
                     return
                 }
                 if (ev.key !== '+' && ev.key !== '-') return
@@ -140,6 +153,14 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             window.addEventListener('keydown', onKeyDown)
             return () => window.removeEventListener('keydown', onKeyDown)
         }, [openModal, mediaWithPreview.mime])
+
+        // The play/pause button before VideoProgress and the grids' S key.
+        const togglePlay = (): void => {
+            const video = videoRef.current
+            if (!video) return
+            if (video.paused) video.play().catch(error => console.info("Video play failed", error))
+            else video.pause()
+        }
 
         const copyPathToClipboard = (): void => {
             navigator.clipboard.writeText(mediaWithPreview.path).then(() => {
@@ -153,7 +174,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
         useImperativeHandle(ref, () => ({
             chamgeImageClass() {
                 if (imgRef.current)
-                    imageUnset()
+                    toggleFitToScreen()
             },
             fullScreenVideo() {
                 if (videoRef.current)
@@ -164,13 +185,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                     togleVideoControls()
             },
             playPauseVideo() {
-                if (videoRef.current) {
-                    if (videoRef.current.paused) {
-                        videoRef.current.play()
-                    } else {
-                        videoRef.current.pause()
-                    }
-                }
+                togglePlay()
             },
             maxVolume() {
                 const videoInZoom: any = videoRef.current
@@ -234,31 +249,13 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             changeFilter()
         };
 
-        const imageUnset = () => {
-            const imgCurrent = imgRef.current
-            const divImgCurrent = divImgRef.current
-            if (!divImgCurrent)
-                return
-            if (!imgCurrent)
-                return
-            if (imgCurrent.classList.contains("imageAddaptScreen")) {
-                imgCurrent.classList.remove("imageAddaptScreen")
-                divImgCurrent.classList.remove("divAddaptScreen")
-            } else {
-                imgCurrent.classList.add("imageAddaptScreen")
-                divImgCurrent.classList.add("divAddaptScreen")
-            }
-
-            imgCurrent.focus()
-
-        }
-
         function startVid(event: SyntheticEvent<HTMLVideoElement, Event>): void {
             const video = event.currentTarget
             if (!video) return
             event.currentTarget.volume = config.videoVolume
             applyPlaybackRate(video, config.videoPlaybackRate)
             setDuration(video.duration)
+            setPlaying(!video.paused)
         }
 
         function saveVideoVolume(event: SyntheticEvent<HTMLVideoElement, Event>): void {
@@ -267,13 +264,24 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
             dispatch(setVideoVolume(volume))
         }
 
-        // Keys 5 / 1 and the native controls' speed menu alike.
+        // Key 5 and the native controls' speed menu alike.
         function saveVideoPlaybackRate(event: SyntheticEvent<HTMLVideoElement, Event>): void {
             dispatch(setVideoPlaybackRate(event.currentTarget.playbackRate))
         }
 
         function updateVideoTime(event: SyntheticEvent<HTMLVideoElement, Event>): void {
             setCurrentTime(event.currentTarget.currentTime)
+        }
+
+        // VideoProgress is a scrubber: clicking or dragging it seeks live.
+        // Videos without a finite duration (some streamed webm) can't seek.
+        const seekable = isFinite(duration) && duration > 0
+        function seekVideo(_event: Event, value: number | number[]): void {
+            const video = videoRef.current
+            const seconds = value as number
+            if (!video || !seekable) return
+            video.currentTime = seconds
+            setCurrentTime(seconds)
         }
 
         function formatTime(seconds: number): string {
@@ -330,7 +338,10 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                     </>
                     :
                     <>
-                        <IconButton onClick={imageUnset}><CleaningServices /></IconButton>
+                        <IconButton onClick={toggleFitToScreen} color={fitToScreen ? "primary" : "default"}
+                            title={fitToScreen ? "Show the image at its real size" : "Fit the image into the screen"}>
+                            <CleaningServices />
+                        </IconButton>
                         <Slider
                             aria-label="Zoom"
                             value={imageZoom}
@@ -387,7 +398,7 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                 onMouseMove={(ev: any) => dragControlVideo(ev)}
             >
 
-                <ModalBox >
+                <ModalBox onKeyDownCapture={keepArrowsForPaging}>
                     <ZoomHeader>
                         {onPrev && <IconButton onClick={onPrev}><ArrowBackIos /></IconButton>}
                         {onNext && <IconButton onClick={onNext}><ArrowForwardIos /></IconButton>}
@@ -411,7 +422,23 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                         <FoldersZoom mediaOnlyCopy={mediaWithPreview} handleExternalClose={handleExternalClose} />
                     </ZoomHeader>
                     {mediaWithPreview.mime.includes('video') &&
-                        <VideoProgress value={duration > 0 ? (currentTime / duration) * 100 : 0} />
+                        <VideoBar>
+                            <IconButton size="small" color="primary" onClick={togglePlay}
+                                title={playing ? "Pause the video (S)" : "Play the video (S)"}>
+                                {playing ? <Pause /> : <PlayArrow />}
+                            </IconButton>
+                            <VideoProgress
+                                aria-label="Video position"
+                                value={seekable ? Math.min(currentTime, duration) : 0}
+                                min={0}
+                                max={seekable ? duration : 1}
+                                step={0.1}
+                                disabled={!seekable}
+                                valueLabelDisplay="auto"
+                                valueLabelFormat={formatTime}
+                                onChange={seekVideo}
+                            />
+                        </VideoBar>
                     }
                     {showFramesPanel &&
                         <FramesPanel>
@@ -439,6 +466,8 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                                         onVolumeChange={saveVideoVolume}
                                         onRateChange={saveVideoPlaybackRate}
                                         onTimeUpdate={updateVideoTime}
+                                        onPlay={() => setPlaying(true)}
+                                        onPause={() => setPlaying(false)}
                                         style={{ transform: `scale(${videoZoom})`, transformOrigin: 'top left' }}
                                         autoPlay title={`${mediaWithPreview.path}\n${prettifySizeF(mediaWithPreview.size)}`} ></VideoPresentation>
                                     <InfoBox>
@@ -459,10 +488,10 @@ const ModalZoom = forwardRef<ModalZoomMethods, ModalZoomProps>(
                                 <>
                                     {/* Always rendered so toggling the mode doesn't remount the image (and drop its contrast/brightness filter). */}
                                     <div style={classesFocus.styles?.viewport ?? { display: 'contents' }}>
-                                    <ImgWrapper ref={divImgRef} style={classesFocus.styles?.wrapper}>
+                                    <ImgWrapper style={classesFocus.styles?.wrapper ?? plainImage.wrapper}>
                                         <ImgPresentation
                                             draggable={false}
-                                            style={classesFocus.styles?.image ?? { zoom: imageZoom }}
+                                            style={classesFocus.styles?.image ?? plainImage.image}
                                             onLoad={classesFocus.onImageLoad}
                                             ref={imgRef} src={toMediaUrl(mediaWithPreview.path)}
                                             alt={mediaWithPreview.path} title={`${mediaWithPreview.path}\n${prettifySizeF(mediaWithPreview.size)}`} ></ImgPresentation>

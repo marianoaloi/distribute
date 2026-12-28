@@ -30,8 +30,10 @@ export const USAGE = `Usage:
 
 Headless "Load super recursive": scans <mediaRoot> recursively and fills the
 same per-folder database the GUI uses (<mediaRoot>/tmp/hashIndex/index.db).
-Never moves or deletes media. Safe to interrupt and re-run: finished work is
-skipped on the next run.
+Never deletes media. The only files it moves are exact duplicates (same content
+MD5) of a file already indexed: the new copy goes to <mediaRoot>/tmp/R (never
+overwriting) and is logged; the indexed file stays. Safe to interrupt and
+re-run: finished work is skipped on the next run.
 
 Options:
   --root <dir>        Media folder to process (required).
@@ -71,6 +73,21 @@ Symlinks and special files (fifos, sockets, devices) are skipped.
 
 A run whose progress stops moving for 30 minutes is treated as hung and
 exits with code 3 (set LSR_STALL_MINUTES to change that).
+
+Performance (environment variables, checked at start):
+  LSR_JOBS=<n>        Parallel ffmpeg/decode work: video probes and frame
+                      extraction (scan), fingerprints (index), image
+                      decoding (detect). Default: the number of CPU threads.
+  LSR_ORT_EP=<ep>     Where the detection model runs: auto (default; the
+                      GPU when onnxruntime's CUDA provider loads, otherwise
+                      the CPU with a warning), cuda (GPU or exit 2), cpu.
+                      The CUDA provider of onnxruntime-node 1.27 needs the
+                      CUDA 13 runtime libraries and cuDNN 9.
+  LSR_DETECT_DECODE=  ffmpeg (default): JPEGs decode in parallel ffmpeg
+                      processes; jimp: the GUI's in-process decoder.
+  LSR_FFMPEG_PATH=    An ffmpeg binary to use instead of the bundled one.
+index.db runs in WAL mode during a run and is folded back into a single
+file when the run ends.
 
 Exit codes:
   0    finished

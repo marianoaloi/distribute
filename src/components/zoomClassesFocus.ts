@@ -3,6 +3,7 @@ import { DetectionBox } from "../lib/redux/slices/detections/detections.reduce"
 import { useDispatch, useSelector } from "../lib/redux"
 import { configurationsSelector, setZoomToClasses, ZoomToClassesMode } from "../lib/redux/slices/configurations"
 import { useFocusClassNames } from "./classFilter"
+import { isTypingTarget } from "./zoomKeys"
 
 // Zoom modal's "zoom to classes" mode: instead of the whole picture, show
 // only the rectangle spanned by the media's detected boxes - the topmost and
@@ -42,8 +43,7 @@ export interface FocusStyles {
     viewport: CSSProperties
     // ImgWrapper: shifted so the region's corner sits at the viewport's.
     wrapper: CSSProperties
-    // The image at its scaled size. The max-size/transform overrides cancel
-    // the CleaningServices button's imageAddaptScreen class while focused.
+    // The image at its scaled size.
     image: CSSProperties
 }
 
@@ -73,9 +73,6 @@ export const focusStyles = (region: Region, natural: Size, view: Size, zoom: num
         image: {
             width: imageW,
             height: imageH,
-            maxWidth: 'none',
-            maxHeight: 'none',
-            transform: 'none',
         },
     }
 }
@@ -106,8 +103,7 @@ export const useClassesFocus = (open: boolean, boxes: DetectionBox[], src: strin
             const pressed: Exclude<ZoomToClassesMode, 'off'> | undefined =
                 ev.key === 'w' || ev.key === 'W' ? 'all' : ev.key === 'e' || ev.key === 'E' ? 'focus' : undefined
             if (!pressed || ev.repeat || ev.ctrlKey || ev.altKey || ev.metaKey) return
-            const target = ev.target as HTMLElement | null
-            if (target?.closest?.('input:not([type="checkbox"]), textarea, [contenteditable="true"]')) return
+            if (isTypingTarget(ev.target)) return
             dispatch(setZoomToClasses(nextZoomMode(mode, pressed)))
         }
         window.addEventListener('keydown', onKeyDown)
@@ -130,7 +126,9 @@ export const useClassesFocus = (open: boolean, boxes: DetectionBox[], src: strin
     }
 
     const region = mode === 'all' ? classesRegion(boxes) : mode === 'focus' ? classesRegion(focusBoxes) : undefined
-    const styles = region && natural?.src === src ? focusStyles(region, natural, view, zoom) : undefined
+    // The natural size of THIS media only (null until it has loaded).
+    const naturalSize: Size | null = natural?.src === src ? { w: natural.w, h: natural.h } : null
+    const styles = region && naturalSize ? focusStyles(region, naturalSize, view, zoom) : undefined
     const missing = focusNames.size === 0 ? 'this folder has no .maloi focus classes'
         : focusBoxes.length === 0 ? 'no focus class detected on this media' : ''
     const titles = {
@@ -138,5 +136,5 @@ export const useClassesFocus = (open: boolean, boxes: DetectionBox[], src: strin
         focus: mode !== 'focus' ? `Zoom the image to the area of its .maloi focus classes${missing && ` - ${missing}`} (E)`
             : missing ? `Zoom to focus classes is on, but ${missing}: showing the whole image (E)` : 'Show the whole image (E)',
     }
-    return { mode, toggle, titles, containerRef: setContainer, onImageLoad, styles }
+    return { mode, toggle, titles, containerRef: setContainer, onImageLoad, styles, view, naturalSize }
 }

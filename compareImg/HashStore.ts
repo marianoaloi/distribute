@@ -4,8 +4,10 @@ import Database from "better-sqlite3";
 import { getDbDir, getDbPath } from "./cache";
 import { createMediaSchema } from "../mediaDb/mediaSchema";
 import { migrateToRelativePaths } from "../mediaDb/relativePaths";
+import { migrateToContentIds } from "../mediaDb/contentIdMigration";
 import { fromStoredPath } from "../DirectorioCache";
 import { blurMd5For } from "./pixelHash";
+import { BLUR_FRAME_SECOND_TOLERANCE, BLUR_LENGTH_TOLERANCE, BLUR_MIN_SAME_FRAMES, OBJECT_IOU_MIN } from "./duplicateMath";
 
 // baseGrey (the raw cropped/greyscale pixel buffer) has no index:
 // duplicateFinder.js compares it by pixel distance, not SQL equality, so
@@ -88,7 +90,7 @@ const dropColumn = (database: Database.Database, table: string, name: string): v
     }
 };
 
-const createSchema = (database: Database.Database): void => {
+export const createSchema = (database: Database.Database): void => {
     // Item ids are media.contentMd5 concatenated with media.id (plus a
     // _framePosition suffix for video/GIF frames - see mediaIndexer.js), so
     // each media owns its own item(s) rather than sharing one item id across
@@ -259,8 +261,17 @@ export const useReadOnlyConnection = (): Database.Database => {
 export const ensureReady = (): void => {
     if (db) return;
     db = openDb();
-    createSchema(db);
-    migrateToRelativePaths(db);
+    try {
+        createSchema(db);
+        migrateToRelativePaths(db);
+        // After the relative-path conversion, which still needs path-derived ids.
+        migrateToContentIds(db);
+    } catch (error) {
+        // Never keep a half-converted index open: the app must not run with
+        // a mix of path ids and content ids.
+        closeConnection();
+        throw error;
+    }
     verifyIntegrity();
 };
 
@@ -343,7 +354,7 @@ export const mediaIdGroupsBySharedBox = (): string[][] => {
               VALUES (${r},   -- rounding step for frame centres
                       0.15,   -- max relative difference of total box area between two frames
                       2,      -- max difference in box count between two frames
-                      0.6,    -- IoU for two boxes to count as the same object
+                      ${OBJECT_IOU_MIN},    -- IoU for two boxes to count as the same object
                       0.6)    -- media score needed to be the same media
             ),
             det AS MATERIALIZED (            -- MATERIALIZED keeps the fast plan with or without an itemId index
@@ -481,12 +492,9 @@ export const mediaIdGroupsByFrameSignature = (): string[][] => {
     return rows.map(row => JSON.parse(row.mediaIds) as string[]);
 };
 
-// Tolerances for mediaIdPairsBySharedBlurFrames: how far apart (seconds) two
-// frames at the same position may sit, how far apart two media lengths may be,
-// and how many frames must match for the pair to count.
-export const BLUR_FRAME_SECOND_TOLERANCE = 0.1;
-export const BLUR_LENGTH_TOLERANCE = 0.2;
-export const BLUR_MIN_SAME_FRAMES = 2;
+// Tolerances for mediaIdPairsBySharedBlurFrames - in duplicateMath.ts, which
+// matchedFramesMath.ts (the frames that made a group) shares.
+export { BLUR_FRAME_SECOND_TOLERANCE, BLUR_LENGTH_TOLERANCE, BLUR_MIN_SAME_FRAMES };
 
 // [mediaA, mediaB] pairs of video/GIF media of (nearly) the same length that
 // share baseMd5Blur on at least BLUR_MIN_SAME_FRAMES frames at the same frame

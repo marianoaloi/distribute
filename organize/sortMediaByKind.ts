@@ -104,7 +104,7 @@ export interface SortResult {
 }
 
 // What the renderer needs to re-point a tile at a relocated media: the id
-// changes with the path (see MediaStore.relocateMedia).
+// is the file content and does not change with the path (newId equals id).
 export interface Relocated {
     id: string;
     newId: string;

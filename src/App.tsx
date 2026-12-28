@@ -2,13 +2,15 @@ import { useEffect, useState } from 'react';
 import { IconButton } from '@mui/material';
 import { GridView, Difference, Radar } from '@mui/icons-material';
 import './App.css';
-import { ElectronConnection, OpenDroppedFolderRecursive, selectMedias, selectPipelineKind, selectPipelineRunning, SetTextEditingActive, useDispatch, useSelector } from './lib/redux';
+import { ElectronConnection, OpenDroppedFolderRecursive, selectMedias, selectRemoteScreen, selectPipelineKind, selectPipelineRunning, SetTextEditingActive, useDispatch, useSelector } from './lib/redux';
 import { configurationsSelector } from './lib/redux/slices/configurations';
 import { GridIMGs } from './components/gridImg';
 import { GridDuplicates } from './components/duplicatesGrid';
 import { GridDetections } from './components/objectDetectionGrid';
 import { PipelineStatus } from './components/pipelineStatus';
+import { RemoteGetFiles } from './components/remoteGetFiles';
 import { BackgroundProcessing, SUPER_BACKGROUND_KIND } from './components/backgroundProcessing';
+import { KeyBindingsHelp } from './components/keyBindingsHelp';
 
 function App() {
 
@@ -18,6 +20,7 @@ function App() {
 
   const medias = useSelector(selectMedias).filter(m => !m.deleted);
   const config = useSelector(configurationsSelector);
+  const remoteScreen = useSelector(selectRemoteScreen);
   // The background run holds all media back until it ends, so while it is
   // active the app shows nothing but its progress.
   const pipelineRunning = useSelector(selectPipelineRunning);
@@ -126,7 +129,11 @@ function App() {
     };
   }, [dispatch])
 
-  if (backgroundRun) return <div className="App"><BackgroundProcessing /></div>;
+  // F1's key binding help, on every screen.
+  if (backgroundRun) return <div className="App"><BackgroundProcessing /><KeyBindingsHelp /></div>;
+
+  // The Remote screen takes the whole window; it is left only when its flow ends.
+  if (remoteScreen !== 'closed') return <div className="App"><RemoteGetFiles /><KeyBindingsHelp /></div>;
 
   return (
     <div className="App" >
@@ -151,6 +158,7 @@ function App() {
       {view === 'grid' ? <GridIMGs /> : view === 'duplicates' ? <GridDuplicates /> : <GridDetections />}
 
       <PipelineStatus />
+      <KeyBindingsHelp />
 
       {draggingFolder && <div className="App-dropOverlay">Drop a folder to load it recursively</div>}
     </div>

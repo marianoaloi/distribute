@@ -3,7 +3,8 @@
 //
 // KEEP IN SYNC with src/components/duplicatesGrid.tsx's
 // selectDuplicatesToRemove (CRA cannot import modules outside src/ in app
-// code, so the renderer keeps its own copy of the rule):
+// code, so the renderer keeps its own copy of the rule; its group display
+// order, src/components/duplicateOrder.ts, follows the same rule):
 //   0. imported members (dbImport's cross-library fake items) never count:
 //      they are another library's files, not removable and not a survivor;
 //      a group with no own members has no survivor;

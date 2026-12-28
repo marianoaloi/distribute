@@ -2,7 +2,7 @@
 import fs from "fs"
 import os from "os"
 import path from "path"
-import { applyMaloi, LoadedMaloi, MaloiDetector, MaloiStore, parseMaloiFocus, parseMaloiGroups, parseMaloiUnfocus, parseNormalization, parseReshape, readMaloi, RESHAPE_MAX, RESHAPE_MIN, splitClassNames } from "../../objectDetection/maloi"
+import { applyMaloi, DetectionSet, LoadedMaloi, MaloiDetector, MaloiStore, parseMaloiFocus, readDetectionSet, saveDetectionSet, parseMaloiGroups, parseMaloiUnfocus, parseNormalization, parseReshape, readMaloi, RESHAPE_MAX, RESHAPE_MIN, splitClassNames } from "../../objectDetection/maloi"
 
 let dir: string
 const write = (name: string, content: string): string => {
@@ -229,6 +229,42 @@ describe("applyMaloi", () => {
         store.ensureReady = () => { throw new Error("db down") }
         expect(() => applyMaloi(loaded, detector, store)).toThrow("db down")
         expect(calls).toEqual([])
+    })
+})
+
+// "Load super recursive" picks the model before the folder: the set is read
+// from the folder open then and saved into the scanned one.
+describe("readDetectionSet / saveDetectionSet", () => {
+    const group = { name: "pets", expr: "0 | 1", ast: { kind: "or", items: [] } } as any
+    const set: DetectionSet = { classNames: ["cat", "dog", "car"], groups: [group], focus: [0, 1], unfocus: [2] }
+
+    it("reads the groups, focus and unfocus of the active store with the given classes", () => {
+        const names = ["cat", "dog", "car"]
+        const read = readDetectionSet(names, { getDetectionGroups: () => [group], getDetectionFocus: () => [0, 1], getDetectionUnfocus: () => [2] })
+        expect(read).toEqual(set)
+        names.push("later")
+        expect(read.classNames).toEqual(["cat", "dog", "car"])
+    })
+    it("saves the whole set into the store, after ensureReady", () => {
+        const calls: Array<[string, unknown]> = []
+        const rec = (name: string) => (a?: unknown) => { calls.push([name, a]); return 1 }
+        const store: MaloiStore = { ensureReady: rec("ensureReady"), getOrCreateModelPath: rec("getOrCreateModelPath") as any, saveDetectionClasses: rec("saveDetectionClasses"), saveDetectionGroups: rec("saveDetectionGroups"), saveDetectionFocus: rec("saveDetectionFocus"), saveDetectionUnfocus: rec("saveDetectionUnfocus") }
+        saveDetectionSet(set, store)
+        expect(calls).toEqual([
+            ["ensureReady", undefined],
+            ["saveDetectionClasses", ["cat", "dog", "car"]],
+            ["saveDetectionGroups", [group]],
+            ["saveDetectionFocus", [0, 1]],
+            ["saveDetectionUnfocus", [2]],
+        ])
+    })
+    it("clears focus and unfocus in the scanned folder when the run had none", () => {
+        const saved: Record<string, unknown> = {}
+        const rec = (name: string) => (a?: unknown) => { saved[name] = a; return 1 }
+        const store: MaloiStore = { ensureReady: rec("ensureReady"), getOrCreateModelPath: rec("getOrCreateModelPath") as any, saveDetectionClasses: rec("saveDetectionClasses"), saveDetectionGroups: rec("saveDetectionGroups"), saveDetectionFocus: rec("saveDetectionFocus"), saveDetectionUnfocus: rec("saveDetectionUnfocus") }
+        saveDetectionSet({ classNames: ["a"], groups: [], focus: [], unfocus: [] }, store)
+        expect(saved.saveDetectionFocus).toEqual([])
+        expect(saved.saveDetectionUnfocus).toEqual([])
     })
 })
 

@@ -11,3 +11,5 @@ export const selectDetectionFocus = (state: ReduxState) => state.detections.focu
 export const selectDetectionUnfocus = (state: ReduxState) => state.detections.unfocus;
 export const selectLastProcessedId = (state: ReduxState) => state.detections.lastProcessedId;
 export const selectDetectionSize = (state: ReduxState) => state.detections.detectionSize;
+export const selectYoloExporting = (state: ReduxState) => state.detections.yoloExporting;
+export const selectYoloExportResult = (state: ReduxState) => state.detections.yoloExportResult;

@@ -307,7 +307,8 @@ export const GridIMGs = (() => {
       modalZoomRefMethods.current.fullScreenVideo(); // Call the method in the child component
     }
 
-    if (ev.key === "1" ) {
+    // Image fit to screen / real size: "'" as in Duplicates, "1" kept too.
+    if (ev.key === "1" || ev.key === "'") {
       modalZoomRefMethods.current.chamgeImageClass(); // Call the method in the child component
     }
 

@@ -3,46 +3,41 @@ import fs from "fs";
 import path from "path";
 
 import type { MediaRow, UpsertMediaInput, MediaMissingMd5Row, MediaAwaitingSortRow, DetectionBox, DetectionRow, DetectMediaRef, ItemDetectionState } from "../types/domain";
-import { getCacheDir, mediaIdFor } from "../thumbnails/cache";
+import { getCacheDir, hashFor } from "../thumbnails/cache";
 import { fromStoredPath, toStoredPath } from "../DirectorioCache";
 import { parseClassExpr, type ClassExpr } from "./classExpr";
 import { resolveStoredPaths } from "./relativePaths";
 
 export const ensureReady = (): void => HashStore.ensureReady();
 
-const MEDIA_COLUMNS = ["localPath", "filename", "mime", "kind", "size", "mtimeMs", "contentMd5", "hasAudio", "thumbPath", "updatedAt"] as const;
+const MEDIA_COLUMNS = ["localPath", "pathMd5", "filename", "mime", "kind", "size", "mtimeMs", "contentMd5", "hasAudio", "thumbPath", "updatedAt"] as const;
 
 const MEDIA_SELECT_COLUMNS = "id, localPath, contentMd5, size, mtimeMs, hasAudio, thumbPath , mime, kind, futurePosition";
 
-// Callers (util.js's transformDataStreaming) re-upsert every media row on
-// every folder load without knowing the backfilled contentMd5, so a plain
-// `contentMd5 = excluded.contentMd5` would null out an already-hashed file
-// on its very next load - undoing the backfill and making it re-hash every
-// file, every open, forever. Only clear it when the file actually changed
-// under the same path (size or mtime differs); otherwise keep whatever is
-// already stored, and still let an explicit non-null value through so
-// setContentMd5 callers (the backfill itself) aren't second-guessed.
+// Callers (util.ts's transformDataStreaming) re-upsert every media row on every
+// folder load. The id is already decided by mediaIdentity.resolveIdentity (the
+// file's content MD5, or the path MD5 while unreadable), so an upsert only ever
+// refreshes the row of THAT id: same id means same content, and a stored
+// contentMd5 is never nulled by a caller that did not hash this time (that
+// would break "contentMd5 NOT NULL => id = contentMd5" and undo the backfill).
+// pathMd5 is written together with localPath, always.
 export const upsertMedia = (row: UpsertMediaInput): void => {
     const db = HashStore.getDb();
     const columns = ["id", ...MEDIA_COLUMNS];
-    const assignments = MEDIA_COLUMNS.map((c) => {
-        if (c !== "contentMd5") return `${c} = excluded.${c}`;
-        return `contentMd5 = CASE
-            WHEN excluded.contentMd5 IS NOT NULL THEN excluded.contentMd5
-            WHEN media.size <> excluded.size OR media.mtimeMs <> excluded.mtimeMs THEN NULL
-            ELSE media.contentMd5
-        END`;
-    }).join(", ");
+    const assignments = MEDIA_COLUMNS.map((c) =>
+        c === "contentMd5" ? "contentMd5 = COALESCE(excluded.contentMd5, media.contentMd5)" : `${c} = excluded.${c}`).join(", ");
     const stmt = db.prepare(`
         INSERT INTO media (${columns.join(", ")}) VALUES (${columns.map((c) => `@${c}`).join(", ")})
         ON CONFLICT(id) DO UPDATE SET ${assignments}
     `);
+    const storedPath = toStoredPath(row.localPath);
     stmt.run({
         mime: null,
         contentMd5: null,
         updatedAt: Date.now(),
         ...row,
-        localPath: toStoredPath(row.localPath),
+        localPath: storedPath,
+        pathMd5: hashFor(storedPath),
         thumbPath: row.thumbPath ? toStoredPath(row.thumbPath) : null,
         hasAudio: row.hasAudio ? 1 : 0,
     });
@@ -66,31 +61,59 @@ export const setThumbPath = (id: string, thumbPath: string): void => {
 // contentMd5 CASE exists to avoid.
 export const setFuturePosition = (id: string, futurePosition: string | null, moveBatchId: string | null): void => {
     const db = HashStore.getDb();
-    db.prepare("UPDATE media SET futurePosition = ?, movedAt = ?, moveBatchId = ?, updatedAt = ? WHERE id = ?")
-        .run(futurePosition ? toStoredPath(futurePosition) : null, futurePosition ? Date.now() : null, futurePosition ? moveBatchId : null, Date.now(), id);
+    const set = db.transaction(() => {
+        // Coming back to its path (undo): a new file may own that path now.
+        // The stale owner gives it up first so the unique index cannot refuse.
+        if (futurePosition === null) freeOriginalPath(db, id);
+        db.prepare("UPDATE media SET futurePosition = ?, movedAt = ?, moveBatchId = ?, updatedAt = ? WHERE id = ?")
+            .run(futurePosition ? toStoredPath(futurePosition) : null, futurePosition ? Date.now() : null, futurePosition ? moveBatchId : null, Date.now(), id);
+    });
+    set();
+};
+
+// setFuturePosition for a whole batch of moves: one transaction and one
+// prepared statement for every file, instead of one transaction per file.
+// Moves only (futurePosition is always set), so no original path is freed.
+export const setFuturePositions = (moves: Array<{ id: string; futurePosition: string }>, moveBatchId: string | null): void => {
+    if (moves.length === 0) return;
+    const db = HashStore.getDb();
+    const update = db.prepare("UPDATE media SET futurePosition = ?, movedAt = ?, moveBatchId = ?, updatedAt = ? WHERE id = ?");
+    const run = db.transaction(() => {
+        const now = Date.now();
+        for (const move of moves) update.run(toStoredPath(move.futurePosition), now, moveBatchId, now, move.id);
+    });
+    run();
+};
+
+// A row whose futurePosition is about to be cleared is at its localPath again;
+// any OTHER unfiled row still naming that path is stale (its file is not there
+// or the file just restored could not have been). It is parked under a
+// placeholder path rather than refused, and heals if its file turns up.
+const freeOriginalPath = (db: ReturnType<typeof HashStore.getDb>, id: string): void => {
+    const row = db.prepare("SELECT localPath FROM media WHERE id = ? AND futurePosition IS NOT NULL").get(id) as { localPath: string } | undefined;
+    if (!row) return;
+    const other = db.prepare("SELECT id FROM media WHERE localPath = ? AND futurePosition IS NULL AND id <> ?").get(row.localPath, id) as { id: string } | undefined;
+    if (!other) return;
+    const parked = `tmp/stale/${other.id}`;
+    console.warn(`MediaStore: ${row.localPath} is taken by a stale row ${other.id}; parking it`);
+    db.prepare("UPDATE media SET localPath = ?, pathMd5 = ?, updatedAt = ? WHERE id = ?").run(parked, hashFor(parked), Date.now(), other.id);
 };
 
 // Makes newLocalPath the file's home: used after organize/sortMediaByKind.ts
 // moves a filed media, so the invariant "futurePosition IS NULL -> the file is
-// at localPath" holds again. media.id is mediaIdFor(localPath) (util.ts), so the id
-// changes with the path - otherwise the next folder load would compute a new
-// id for this file and collide with this row on the UNIQUE localPath index.
-// media_item and items_duplicated hold media ids too and are re-keyed in the
-// same transaction; `items` is not (an item id is a content key, and the
-// thumbnail cache is just re-made for the new path). Returns the new id, or
-// null when a stale row already holds that id/path - the caller logs and moves on.
+// at localPath" holds again. The id is the file's content and does not change
+// with the path; only localPath and pathMd5 (and filename) do. Returns the id,
+// or null when another unfiled row already owns that path - the caller logs
+// and moves on.
 export const relocateMedia = (id: string, newLocalPath: string): string | null => {
     const db = HashStore.getDb();
-    const newId = mediaIdFor(newLocalPath);
     const storedPath = toStoredPath(newLocalPath);
     const relocate = db.transaction(() => {
-        const taken = db.prepare("SELECT 1 FROM media WHERE (id = ? OR localPath = ?) AND id <> ?").get(newId, storedPath, id);
+        const taken = db.prepare("SELECT 1 FROM media WHERE localPath = ? AND futurePosition IS NULL AND id <> ?").get(storedPath, id);
         if (taken) return null;
-        db.prepare(`UPDATE media SET id = ?, localPath = ?, filename = ?, futurePosition = NULL, movedAt = NULL, moveBatchId = NULL, updatedAt = ?
-                    WHERE id = ?`).run(newId, storedPath, path.basename(newLocalPath), Date.now(), id);
-        db.prepare("UPDATE media_item SET mediaId = ? WHERE mediaId = ?").run(newId, id);
-        db.prepare("UPDATE items_duplicated SET mediaId = ? WHERE mediaId = ?").run(newId, id);
-        return newId;
+        const result = db.prepare(`UPDATE media SET localPath = ?, pathMd5 = ?, filename = ?, futurePosition = NULL, movedAt = NULL, moveBatchId = NULL, updatedAt = ?
+                    WHERE id = ?`).run(storedPath, hashFor(storedPath), path.basename(newLocalPath), Date.now(), id);
+        return result.changes > 0 ? id : null;
     });
     return relocate();
 };
@@ -237,7 +260,7 @@ export const findAllDetectionExists = (): Map<string, ItemDetectionState[]> => {
 // behind them. afterRowid is the last row of the previous batch.
 export const mediaMissingContentMd5 = (limit: number, afterRowid = 0): MediaMissingMd5Row[] => {
     const db = HashStore.getDb();
-    return (db.prepare("SELECT rowid, id, localPath, kind FROM media WHERE contentMd5 IS NULL AND rowid > ? ORDER BY rowid LIMIT ?").all(afterRowid, limit) as MediaMissingMd5Row[])
+    return (db.prepare("SELECT rowid, id, localPath, kind, futurePosition FROM media WHERE contentMd5 IS NULL AND rowid > ? ORDER BY rowid LIMIT ?").all(afterRowid, limit) as MediaMissingMd5Row[])
         .map(row => resolveStoredPaths(row));
 };
 
@@ -248,6 +271,18 @@ export const countMediaMissingContentMd5 = (): number => {
     const db = HashStore.getDb();
     const row = db.prepare("SELECT COUNT(*) as c FROM media WHERE contentMd5 IS NULL").get() as { c: number };
     return row.c;
+};
+
+// The folder's UI settings as one JSON row of folder_meta (see folderSettings.ts).
+const FOLDER_SETTINGS_KEY = "uiSettings";
+
+export const getFolderSettings = (): string | null =>
+    (HashStore.getDb().prepare("SELECT value FROM folder_meta WHERE key = ?").get(FOLDER_SETTINGS_KEY) as { value: string | null } | undefined)?.value ?? null;
+
+export const saveFolderSettings = (json: string): void => {
+    HashStore.getDb()
+        .prepare("INSERT INTO folder_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(FOLDER_SETTINGS_KEY, json);
 };
 
 export const getDetectionClasses = (): string[] => {

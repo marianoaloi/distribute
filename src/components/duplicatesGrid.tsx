@@ -1,19 +1,21 @@
 import { KeyboardEvent, useEffect, useRef, useState } from "react"
 import { useDispatch } from "react-redux"
 import { IconButton, CircularProgress, LinearProgress } from "@mui/material"
-import { ImageSearch, RestartAlt, FolderOpen, FolderCopyTwoTone, VolumeOff, FileDownload, FileUpload, RadioButtonChecked, RadioButtonUnchecked } from "@mui/icons-material"
+import { ImageSearch, RestartAlt, FolderOpen, FolderCopyTwoTone, VolumeOff, FileDownload, FileUpload, RadioButtonChecked, RadioButtonUnchecked, Opacity } from "@mui/icons-material"
 import { Media } from "../entity/Media"
 import { selectDetectionClassNames, selectDetectionGroups, DuplicateAlgorithm, ExportDatabase, FindBlurFrameDuplicates, FindFrameDuplicates, FindIndexDuplicates, FindObjectDuplicates, GetDuplicateGroups, selectDuplicateAlgorithm, setDuplicateAlgorithm, GetMediaFrames, ImportDatabase, OpenDirectory, OpenDirectoryRecursive, RebuildIndex, indexRebuildFinished, selectDbExportError, selectDbExporting, selectDbImportError, selectDbImporting, selectDbImportMatched, selectDetections, selectDuplicateGroups, selectIndexRebuildError, selectIndexRebuilding, selectIndexRebuildProgress, selectMediaFrames, selectMedias, selectPipelineRunning, updateManyArrayItem, useSelector } from "../lib/redux"
 import { configurationsSelector } from "../lib/redux/slices/configurations"
 import { MediaIMG, isScrollToLastSeenKey, scrollToMedia } from "./media"
 import { FrameCollageTile } from "./frameCollageTile"
+import { useMatchedFramesHighlight } from "./matchedFramesHighlight"
 import ModalZoom from "./modalZoom"
-import { CounterImgIndex, DuplicateGroupCard, DuplicateGroupRow, DuplicatesList, DuplicatesResume, EmptyState, GroupBody, GroupClassesResume, GroupLabel, ImportedMediaWrap, RebuildIndexInfo } from "./duplicatesGrid.styled"
+import { CounterImgIndex, DuplicateGroupCard, DuplicateGroupRow, DuplicatesList, DuplicatesResume, EmptyState, GroupBody, GroupClassesResume, GroupHeader, GroupLabel, ImportedMediaWrap, RebuildIndexInfo } from "./duplicatesGrid.styled"
 import { Folders } from "./folder"
 import { MediaTypeFilter, matchesMediaType } from "./mediaTypeFilter"
 import { ClassFilter, classCounts, useClassResumeMark, groupResolver, hasClass, matchesClassFilter, matchesClassPresence, normalizeClassFilter } from "./classFilter"
 import { Pagination, totalPagesFor } from "./pagination"
 import { ALGORITHM_EMPTY_TEXTS, ALGORITHM_GROUP_LABELS, ALGORITHM_SCAN_TITLES, DuplicateAlgorithmSelect } from "./duplicateAlgorithmSelect"
+import { sortLikeAutoSelect } from "./duplicateOrder"
 
 // Pixel shows the last persisted scan (cheap read); the others are fast
 // on-demand queries in the main process, so they just run.
@@ -87,7 +89,8 @@ export const GridDuplicates = (() => {
         // Same group-level view for Has/Without class: a group has a class when
         // any member does, so "Without class" means no member has one.
         .filter(group => matchesClassPresence(group.some(m => hasClass(detections[m.id])), config.classPresence))
-        .map(group => [...group].sort((a, b) => b.size - a.size))
+        // The copy "Auto-select" keeps first: video with sound, video, gif, image, then size.
+        .map(group => sortLikeAutoSelect(group))
         .map(group => group.map(m => ({ ...m, screenIndex: counterIndex++ })))
 
     const flatList = groups.flat()
@@ -99,6 +102,7 @@ export const GridDuplicates = (() => {
     const pagedGroups = groups.slice(page * groupsPerPage, (page + 1) * groupsPerPage)
     const pagedMedias = pagedGroups.flat()
     const totalPages = totalPagesFor(groups.length, groupsPerPage)
+    const highlight = useMatchedFramesHighlight(algorithm, pagedGroups, groupIds)
     const groupIndexById = new Map(groups.flatMap((group, gi) => group.map(m => [m.id, gi] as const)))
     const pageOf = (mediaId: string): number | undefined => {
         const gi = groupIndexById.get(mediaId)
@@ -206,9 +210,10 @@ export const GridDuplicates = (() => {
     }
 
     // Select-all skips imported fake items — they can never be moved, so a
-    // check mark on them would only be noise. Unselect clears the whole page.
-    const selectAll = () => processChoice(pagedMedias.filter(m => !m.imported), true)
-    const unselectAll = () => processChoice(pagedMedias, false)
+    // check mark on them would only be noise. The toolbar passes the whole
+    // page, each group header passes only its own group.
+    const selectAll = (target: Media[]) => processChoice(target.filter(m => !m.imported), true)
+    const unselectAll = (target: Media[]) => processChoice(target, false)
 
     // Within each group: checks every item for removal except one survivor,
     // chosen by type/audio priority — a video is always preferred over a gif
@@ -222,7 +227,8 @@ export const GridDuplicates = (() => {
             // Only actual-folder items get checked/spared: imported fake items
             // (database import) are other folders' files — not movable, and
             // they must not count as a group's surviving copy either.
-            // KEEP IN SYNC with reporting/survivor.ts (headless LSR report).
+            // KEEP IN SYNC with reporting/survivor.ts (headless LSR report)
+            // and duplicateOrder.ts (the order each group is shown in).
             const own = group.filter(m => !m.imported)
             if (own.length === 0) continue
             const videos = own.filter(m => m.mime.includes('video'))
@@ -349,8 +355,14 @@ export const GridDuplicates = (() => {
                     title="Import another folder's exported database and find items duplicated across the two folders (requires this folder's index to exist)">
                     {dbImporting ? <CircularProgress size={20} /> : <FileUpload />}
                 </IconButton>
-                <IconButton onClick={selectAll} disabled={pagedGroups.length === 0} title="Select all items in the duplicate groups on this page"><RadioButtonChecked /></IconButton>
-                <IconButton onClick={unselectAll} disabled={pagedGroups.length === 0} title="Unselect all items in the duplicate groups on this page"><RadioButtonUnchecked /></IconButton>
+                <IconButton onClick={highlight.toggle} color={highlight.enabled ? "primary" : "default"}
+                    title={highlight.enabled
+                        ? "Show every collage frame at full opacity"
+                        : "Highlight the frames that made each group (the other frames are dimmed) - spots groups made only by a black or logo screen"}>
+                    <Opacity />
+                </IconButton>
+                <IconButton onClick={() => selectAll(pagedMedias)} disabled={pagedGroups.length === 0} title="Select all items in the duplicate groups on this page"><RadioButtonChecked /></IconButton>
+                <IconButton onClick={() => unselectAll(pagedMedias)} disabled={pagedGroups.length === 0} title="Unselect all items in the duplicate groups on this page"><RadioButtonUnchecked /></IconButton>
                 <span>{groups.length} duplicate group{groups.length === 1 ? "" : "s"}</span>
                 <Pagination page={page} setPage={setPage}
                     perPage={groupsPerPage} setPerPage={setGroupsPerPage} total={groups.length}
@@ -396,7 +408,11 @@ export const GridDuplicates = (() => {
                         const groupClasses = classCounts(group, detections)
                         return (
                         <DuplicateGroupCard key={group[0].id}>
-                            <GroupLabel>Group {page * groupsPerPage + idx + 1} — {group.length} {ALGORITHM_GROUP_LABELS[algorithm]}{group.some(m => m.imported) ? ` (${group.filter(m => m.imported).length} from other folder)` : ""}</GroupLabel>
+                            <GroupHeader>
+                                <GroupLabel>Group {page * groupsPerPage + idx + 1} — {group.length} {ALGORITHM_GROUP_LABELS[algorithm]}{group.some(m => m.imported) ? ` (${group.filter(m => m.imported).length} from other folder)` : ""}</GroupLabel>
+                                <IconButton size="small" onClick={() => selectAll(group)} disabled={group.every(m => m.imported)} title="Select all items in this group"><RadioButtonChecked fontSize="small" /></IconButton>
+                                <IconButton size="small" onClick={() => unselectAll(group)} title="Unselect all items in this group"><RadioButtonUnchecked fontSize="small" /></IconButton>
+                            </GroupHeader>
                             <GroupBody>
                             {groupClasses.length > 0
                                 ? <GroupClassesResume title="Classes in this group — item count per class">
@@ -410,6 +426,7 @@ export const GridDuplicates = (() => {
                                     const frames = mediaFrames[media.id]
                                     const tile = frames && frames.length > 0
                                         ? <FrameCollageTile key={media.id} media={media} frames={frames}
+                                            matchedPositions={highlight.matchedFrames?.[media.id]}
                                             lastClickedEvent={lastClickedEvent}
                                             shiftSelect={shiftSelect}
                                             shiftControlSelect={shiftControlSelect}

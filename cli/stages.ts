@@ -74,18 +74,21 @@ export const createStageRunners = (
             return `${stats.folders} folders, ${stats.media} media` +
                 (stats.unreadableFolders ? `, ${stats.unreadableFolders} unreadable folders` : "") +
                 (stats.skippedSymlinks ? `, ${stats.skippedSymlinks} symlinks skipped` : "") +
-                (stats.skippedSpecial ? `, ${stats.skippedSpecial} special files skipped` : "");
+                (stats.skippedSpecial ? `, ${stats.skippedSpecial} special files skipped` : "") +
+                (stats.duplicatesMoved ? `, ${stats.duplicatesMoved} exact duplicates moved to tmp/R` : "") +
+                (stats.duplicatesLeft ? `, ${stats.duplicatesLeft} exact duplicates left in place (could not be moved safely)` : "");
         },
         hash: async () => {
             const missingBefore = MediaStore.countMediaMissingContentMd5();
             const hashedBefore = deps.mediaPages.countMedia() - missingBefore;
-            let hashStats = { hashed: 0, failed: 0, missing: 0, failedPaths: [] as string[] };
+            let hashStats = { hashed: 0, failed: 0, missing: 0, duplicatesMoved: 0, failedPaths: [] as string[] };
             ctx.events.hashStats = (r) => { hashStats = r; };
             await superPipeline.runHash(ctx);
             state.failedFiles.hash = { count: hashStats.failed, paths: hashStats.failedPaths };
             if (everyItemFailed(hashStats.hashed, hashStats.failed, hashedBefore)) throw allFailedError("hash", hashStats.failed);
             return `${missingBefore - MediaStore.countMediaMissingContentMd5()} of ${missingBefore} unhashed files hashed` +
-                (hashStats.failed ? `, ${hashStats.failed} unreadable` : "") + (hashStats.missing ? `, ${hashStats.missing} no longer on disk` : "");
+                (hashStats.failed ? `, ${hashStats.failed} unreadable` : "") + (hashStats.missing ? `, ${hashStats.missing} no longer on disk` : "") +
+                (hashStats.duplicatesMoved ? `, ${hashStats.duplicatesMoved} exact duplicates moved to tmp/R` : "");
         },
         index: async () => {
             let failure: string | undefined;

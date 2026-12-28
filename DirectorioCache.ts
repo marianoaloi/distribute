@@ -16,6 +16,10 @@ export const setActiveFolder = (folder: string): void => {
     activeFolder = folder;
 };
 
+// False until the user opens a folder: getActiveRoot() is then only the
+// fallback directory, which nothing user-specific must be saved into.
+export const hasActiveFolder = (): boolean => activeFolder !== null;
+
 // Name of the app's own folder inside every opened folder: move destinations
 // plus app data (frames, hashIndex, logs). Recursive scans skip it.
 export const TMP_FOLDER_NAME = "tmp";
