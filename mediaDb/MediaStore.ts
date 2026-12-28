@@ -71,6 +71,20 @@ export const setFuturePosition = (id: string, futurePosition: string | null, mov
     set();
 };
 
+// setFuturePosition for a whole batch of moves: one transaction and one
+// prepared statement for every file, instead of one transaction per file.
+// Moves only (futurePosition is always set), so no original path is freed.
+export const setFuturePositions = (moves: Array<{ id: string; futurePosition: string }>, moveBatchId: string | null): void => {
+    if (moves.length === 0) return;
+    const db = HashStore.getDb();
+    const update = db.prepare("UPDATE media SET futurePosition = ?, movedAt = ?, moveBatchId = ?, updatedAt = ? WHERE id = ?");
+    const run = db.transaction(() => {
+        const now = Date.now();
+        for (const move of moves) update.run(toStoredPath(move.futurePosition), now, moveBatchId, now, move.id);
+    });
+    run();
+};
+
 // A row whose futurePosition is about to be cleared is at its localPath again;
 // any OTHER unfiled row still naming that path is stale (its file is not there
 // or the file just restored could not have been). It is parked under a

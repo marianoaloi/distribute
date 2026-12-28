@@ -929,55 +929,94 @@ ipcMain.on("verifyOpen", async () => {
         }
 });
 
-// Reports whether a single media's file operation actually finished on
-// disk, so the renderer can mark it moved/deleted only once that's true
-// instead of assuming success the moment the button was clicked (a failed
-// move used to silently vanish the item from the grid while the file stayed
-// put in the source folder).
-const reportFileProcessed = (
-    media: MoveFileEntry,
-    onlyCopy: boolean,
-    destination: string,
-    dest: string,
-    batchId: string | undefined,
-    error?: NodeJS.ErrnoException | Error | null,
-): void => {
-    if (error) console.error(onlyCopy ? "Copy failed for" : "Move failed for", media.path, "-", error);
+interface FileProcessedResult {
+    id: string;
+    onlyCopy: boolean;
+    success: boolean;
+    destination?: string;
+    error?: string;
+}
 
-    // Only a MOVE records where the media now lives: a copy leaves the source
-    // in place, so the media itself never went anywhere. Written here rather
-    // than when the button was clicked, for the same reason the renderer only
-    // hides the tile here - until the rename returns, nothing has moved.
-    if (!error && !onlyCopy) {
-        try {
-            MediaStore.setFuturePosition(media.id, destination, batchId ?? null);
-        } catch (dbError) {
-            // The file HAS moved at this point; failing to record where would
-            // be worth knowing about, but must not turn a successful move into
-            // a reported failure.
-            console.error("Could not record futurePosition for", media.path, "-", dbError);
-        }
-        if (batchId) {
-            // previousFuturePosition is null here: this path only ever moves a
-            // media out of its localPath origin, so undoing it returns the file
-            // to localPath and clears futurePosition entirely.
-            undoStack.recordMove(batchId, dest, {
-                mediaId: media.id,
-                from: media.path,
-                to: destination,
-                previousFuturePosition: null,
-            });
-            scheduleUndoUiRefresh();
-        }
+interface MovedFile {
+    media: MoveFileEntry;
+    destination: string;
+}
+
+// While a move is still running (long cross-volume copies), the files that
+// already finished are sent together this often, so the grid shows progress.
+const FILES_PROCESSED_FLUSH_MS = 300;
+
+// Only a MOVE records where the media now lives: a copy leaves the source in
+// place, so the media itself never went anywhere. Written once the rename
+// returned rather than when the button was clicked, for the same reason the
+// renderer only hides the tile then - until then, nothing has moved.
+const recordMoves = (moved: MovedFile[], dest: string, batchId: string | undefined): void => {
+    if (moved.length === 0) return;
+    try {
+        MediaStore.setFuturePositions(moved.map(m => ({ id: m.media.id, futurePosition: m.destination })), batchId ?? null);
+    } catch (dbError) {
+        // The files HAVE moved at this point; failing to record where would be
+        // worth knowing about, but must not turn successful moves into
+        // reported failures.
+        console.error("Could not record futurePosition for", moved.length, "moved file(s) -", dbError);
     }
+    if (!batchId) return;
+    // previousFuturePosition is null here: this path only ever moves a media
+    // out of its localPath origin, so undoing it returns the file to localPath
+    // and clears futurePosition entirely.
+    moved.forEach(({ media, destination }) => undoStack.recordMove(batchId, dest, {
+        mediaId: media.id,
+        from: media.path,
+        to: destination,
+        previousFuturePosition: null,
+    }));
+    scheduleUndoUiRefresh();
+};
 
-    mainWindow!.webContents.send("fileProcessed", {
-        id: media.id,
-        onlyCopy,
-        success: !error,
-        destination: error ? undefined : destination,
-        error: error ? error.message : undefined,
-    });
+// Collects the outcome of one "process" request as its per-file fs callbacks
+// land and passes them on in batches: one DB transaction and ONE
+// "filesProcessed" message (so one Redux update and one grid render) per
+// batch, instead of one of each per file - which kept the renderer busy long
+// after the files had already moved on disk. Everything left is sent the
+// moment the last file reports; a slow move also flushes every
+// FILES_PROCESSED_FLUSH_MS meanwhile.
+//
+// Each result says whether that file operation actually finished on disk, so
+// the renderer marks a media moved only once that's true instead of assuming
+// success the moment the button was clicked (a failed move used to silently
+// vanish the item from the grid while the file stayed put in the source
+// folder).
+const createMoveReporter = (onlyCopy: boolean, dest: string, batchId: string | undefined, expected: number) => {
+    let results: FileProcessedResult[] = [];
+    let moved: MovedFile[] = [];
+    let remaining = expected;
+    let timer: NodeJS.Timeout | null = null;
+
+    const flush = (): void => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (results.length === 0) return;
+        const sent = results;
+        const filed = moved;
+        results = [];
+        moved = [];
+        recordMoves(filed, dest, batchId);
+        mainWindow?.webContents.send("filesProcessed", sent);
+    };
+
+    return (media: MoveFileEntry, destination: string, error?: NodeJS.ErrnoException | Error | null): void => {
+        if (error) console.error(onlyCopy ? "Copy failed for" : "Move failed for", media.path, "-", error);
+        results.push({
+            id: media.id,
+            onlyCopy,
+            success: !error,
+            destination: error ? undefined : destination,
+            error: error ? error.message : undefined,
+        });
+        if (!error && !onlyCopy) moved.push({ media, destination });
+        remaining--;
+        if (remaining <= 0) flush();
+        else if (!timer) timer = setTimeout(flush, FILES_PROCESSED_FLUSH_MS);
+    };
 };
 
 // Destinations promised to moves still in flight (they are async, so the disk
@@ -994,7 +1033,10 @@ const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileE
     // Imported fake items point at files in OTHER folders (database import
     // feature) — they exist only to inform the move decision, never to be
     // moved themselves.
-    data.filter(f => f.checked === bol && !f.imported).forEach(media => {
+    const medias = data.filter(f => f.checked === bol && !f.imported);
+    if (medias.length === 0) return;
+    const reportFileProcessed = createMoveReporter(onlyCopy, dest, batchId, medias.length);
+    medias.forEach(media => {
         // <folder>/tmp/<dest>/<subfolder below the opened folder>/<file>, so
         // same-named files from different subfolders of a recursive load never
         // overwrite each other (family/2006/a.jpg -> tmp/L/family/2006/a.jpg).
@@ -1005,13 +1047,13 @@ const moveFile = (bol: boolean, dest: string, onlyCopy: boolean, data: MoveFileE
             destination = freeTarget(moveTargetFor(fileGlobal as string, dest, media.path), reservedMoveTargets);
             fs.mkdirSync(path.dirname(destination), { recursive: true });
         } catch (error) {
-            reportFileProcessed(media, onlyCopy, moveTargetFor(fileGlobal as string, dest, media.path), dest, batchId, error as Error);
+            reportFileProcessed(media, moveTargetFor(fileGlobal as string, dest, media.path), error as Error);
             return;
         }
         reservedMoveTargets.add(destination);
         const report = (error?: NodeJS.ErrnoException | Error | null) => {
             reservedMoveTargets.delete(destination);
-            reportFileProcessed(media, onlyCopy, destination, dest, batchId, error);
+            reportFileProcessed(media, destination, error);
         };
 
         if (!fs.existsSync(media.path)) {
@@ -1095,11 +1137,12 @@ const notifyUndoAvailable = (): void => {
     });
 };
 
-// A move reports one file at a time, and the undo label only ever changes by
-// its count - rebuilding the whole application menu per file would mean
-// hundreds of Menu.setApplicationMenu calls for one click. Collapsing the
-// burst into a single refresh costs at most one frame of staleness on a
-// menu the user cannot be reading mid-move anyway.
+// A move reports its files in batches (and a split move is two requests), and
+// the undo label only ever changes by its count - rebuilding the whole
+// application menu per batch would still mean several Menu.setApplicationMenu
+// calls for one click. Collapsing the burst into a single refresh costs at
+// most one frame of staleness on a menu the user cannot be reading mid-move
+// anyway.
 let undoUiRefreshPending: NodeJS.Timeout | null = null;
 const scheduleUndoUiRefresh = (): void => {
     if (undoUiRefreshPending) return;

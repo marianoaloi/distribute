@@ -99,7 +99,7 @@ const ipc = {
             'yoloDatasetExported',
             'detectionClassesLoaded',
             'detectionsLoaded',
-            'fileProcessed',
+            'filesProcessed',
             'mediaFramesFound',
             'matchedFramesFound',
             'detectionSizeLoaded',

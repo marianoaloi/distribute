@@ -83,7 +83,7 @@ export const Folders: React.FC<{ mediaOnlyCopy?: Media, handleExternalClose?: an
     // another in a single action, so both halves of a duplicates pass can be
     // filed away without the unchecked side (which never gets a "process"
     // button of its own) being left behind. Redux is NOT updated here - each
-    // item is only marked deleted once app.js's "fileProcessed" event (see
+    // item is only marked deleted once app.ts's "filesProcessed" event (see
     // electron.action.ts) confirms the physical move actually succeeded.
     const handleSplitMove = () => {
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -146,8 +146,8 @@ export const Folders: React.FC<{ mediaOnlyCopy?: Media, handleExternalClose?: an
         const medias = useSelector(selectMedias)
 
         // Redux is NOT updated here for a move - each item is only marked
-        // deleted once app.js's "fileProcessed" event (see
-        // electron.action.ts's confirmFileMoved listener) confirms the
+        // deleted once app.ts's "filesProcessed" event (see
+        // electron.action.ts's confirmFilesMoved listener) confirms the
         // physical move actually succeeded, so a failed move leaves the item
         // visible instead of vanishing from the grid while still sitting in
         // the source folder. A copy never marks anything deleted at all,

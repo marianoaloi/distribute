@@ -69,17 +69,21 @@ const itemsSlice = createSlice({
             )
             return result;
         },
-        // Only dispatched once app.js's "fileProcessed" event confirms the
-        // physical move actually succeeded - never on click, so a failed
+        // Only dispatched once app.ts's "filesProcessed" event confirms the
+        // physical moves actually succeeded - never on click, so a failed
         // move (permissions, disk full, locked file) leaves the item visible
         // instead of silently vanishing from the grid while it's still sitting
-        // in the source folder.
-        confirmFileMoved: (state, action) => ({
-            ...state,
-            medias: state.medias.map(
-                media => media.id === action.payload.id ? { ...media, deleted: true, checked: false } : media
-            )
-        }),
+        // in the source folder. A whole batch of ids in one pass over the
+        // array, so N moved files cost one state update, not N.
+        confirmFilesMoved: (state, action: { payload: { ids: string[] } }) => {
+            const moved = new Set(action.payload.ids)
+            return {
+                ...state,
+                medias: state.medias.map(
+                    media => moved.has(media.id) ? { ...media, deleted: true, checked: false } : media
+                )
+            }
+        },
         // The reverse, dispatched once the main process has actually renamed
         // the file back to where it came from (app.ts's performUndo) - so a
         // file that could not be restored, because someone moved it out from
@@ -166,7 +170,7 @@ export const mediasApi = createApi({
 }); 
 
 
-export const { populateArray, updateArrayItem, updateManyArrayItem, confirmFileMoved, confirmFileUnmoved, applyMediaIdChanges, addOnceMedia , addListinActualArray, purgeArray ,orderByName, orderBySize, orderBySizeInverted, orderByFolder, orderByType} = itemsSlice.actions;
+export const { populateArray, updateArrayItem, updateManyArrayItem, confirmFilesMoved, confirmFileUnmoved, applyMediaIdChanges, addOnceMedia , addListinActualArray, purgeArray ,orderByName, orderBySize, orderBySizeInverted, orderByFolder, orderByType} = itemsSlice.actions;
 export default itemsSlice.reducer;
 
 // Export hooks for usage in functional components, which are

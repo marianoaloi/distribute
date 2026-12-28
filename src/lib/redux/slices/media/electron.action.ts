@@ -1,4 +1,4 @@
-import { addListinActualArray, addOnceMedia, applyMediaIdChanges, confirmFileMoved, confirmFileUnmoved, orderByFolder, orderByName, orderBySize, orderBySizeInverted, orderByType, populateArray, purgeArray, updateArrayItem } from './media.reduce';
+import { addListinActualArray, addOnceMedia, applyMediaIdChanges, confirmFilesMoved, confirmFileUnmoved, orderByFolder, orderByName, orderBySize, orderBySizeInverted, orderByType, populateArray, purgeArray, updateArrayItem } from './media.reduce';
 import { example } from './populateExample';
 import { Media } from '../../../../entity/Media';
 import { addFolder, resetFolders } from '../folders';
@@ -28,7 +28,7 @@ export const ElectronConnection = () => {
 
     return (dispatch: any, getState: () => any) => {
         if (ipcRender) {
-            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'yoloDatasetExported', 'detectionClassesLoaded', 'detectionsLoaded', 'fileProcessed', 'mediaFramesFound', 'matchedFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'mediaIdsChanged', 'undoAvailable', 'undoFinished', 'sortByKindFinished', 'folderSettingsLoaded'];
+            const channels = ['directoryOpen', 'loadMedias', 'addOneMedia', 'delete', 'zoom', 'sort', 'menuOpen', 'resetFolders', 'cleanGrid', 'duplicatesFound', 'indexRebuilt', 'indexRebuildProgress', 'mediaLoadStart', 'mediaLoadComplete', 'detectionFound', 'detectionProgress', 'detectionsComplete', 'onnxModelChosen', 'databaseExported', 'databaseImported', 'yoloDatasetExported', 'detectionClassesLoaded', 'detectionsLoaded', 'filesProcessed', 'mediaFramesFound', 'matchedFramesFound', 'detectionSizeLoaded', 'pipelineProgress', 'pipelineFinished', 'pipelineRejected', 'fileUnmoved', 'mediaIdsChanged', 'undoAvailable', 'undoFinished', 'sortByKindFinished', 'folderSettingsLoaded'];
             [...channels, ...REMOTE_CHANNELS].forEach(ch => ipcRender.removeAllListeners(ch));
             registerRemoteListeners(dispatch);
 
@@ -62,17 +62,16 @@ export const ElectronConnection = () => {
                 dispatch(updateArrayItem(med))
 
             })
-            // app.js's moveFile reports this once the physical copy/rename
-            // (or the EXDEV copy+unlink fallback) actually finishes - only a
-            // successful MOVE (never a copy) hides the item, and only after
-            // the fact, so a failed move leaves it visible instead of the
-            // grid lying about a file that's still in the source folder.
-            ipcRender.on('fileProcessed', (e: any, result: { id: string, onlyCopy?: boolean, success: boolean, error?: string }) => {
-                if (result.success && !result.onlyCopy) {
-                    dispatch(confirmFileMoved({ id: result.id }))
-                } else if (!result.success) {
-                    console.error("File operation failed for media", result.id, result.error)
-                }
+            // app.ts's moveFile reports these in batches, once each physical
+            // copy/rename (or the EXDEV copy+unlink fallback) actually
+            // finishes - only a successful MOVE (never a copy) hides the item,
+            // and only after the fact, so a failed move leaves it visible
+            // instead of the grid lying about a file that's still in the
+            // source folder. One dispatch per batch, never one per file.
+            ipcRender.on('filesProcessed', (e: any, results: { id: string, onlyCopy?: boolean, success: boolean, error?: string }[]) => {
+                const moved = results.filter(r => r.success && !r.onlyCopy).map(r => r.id)
+                if (moved.length > 0) dispatch(confirmFilesMoved({ ids: moved }))
+                results.filter(r => !r.success).forEach(r => console.error("File operation failed for media", r.id, r.error))
             })
             // app.ts's performUndo reports this per file, only after the
             // rename back to the original path actually succeeded - a file
